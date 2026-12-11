@@ -1,0 +1,24 @@
+# Private project history and local deployment files
+/project-history/
+/local.properties
+/signing.properties
+/keystore.properties
+**/local-signing/
+**/.env
+**/.env.*
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.apk
+*.aab
+
+# IDE and generated output
+/.idea/
+.gradle/
+.kotlin/
+**/build/
+*.iml
+.externalNativeBuild/
+.cxx/
+captures/
