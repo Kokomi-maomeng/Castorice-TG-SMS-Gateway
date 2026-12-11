@@ -1,0 +1,306 @@
+package local.s20.smsdispatch
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
+import android.telephony.SubscriptionManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONException
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SenderService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val app get() = gateway
+    private val notifications by lazy { getSystemService(NotificationManager::class.java) }
+    private val network by lazy { getSystemService(ConnectivityManager::class.java) }
+    private var started = false
+
+    override fun onBind(intent: Intent): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (started) return START_STICKY
+        val trigger = StartTrigger.entries.firstOrNull { it.name == intent?.getStringExtra("trigger") }
+            ?: StartTrigger.SYSTEM
+        // Satisfy a startForegroundService request even if a concurrent pause changed the plan.
+        notifications.createNotificationChannel(NotificationChannel(
+            CHANNEL, getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW,
+        ))
+        val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else 0
+        startForeground(NOTIFICATION, notification(GatewayMessage.CONNECTING), type)
+        app.honorUserStop()
+        if (!app.canListen(app.profiles.current)) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        started = true
+        app.recordServiceStarted(trigger)
+        scope.launch {
+            app.profiles.changes.collectLatest { plan ->
+                if (!app.canListen(plan)) {
+                    stopSelf()
+                } else {
+                    listen(plan)
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        if (started) app.updateStatus(GatewayMessage.IDLE, running = false)
+        super.onDestroy()
+    }
+
+    private suspend fun listen(plan: ProfileState) {
+        publish(plan, GatewayMessage.CONNECTING)
+        val profile = try {
+            withContext(Dispatchers.IO) { app.profiles.load(plan) } ?: return
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            pause(plan, GatewayMessage.INVALID_PROFILE)
+            return
+        }
+        if (plan.mode == ListenMode.SEND && !SubscriptionManager.isValidSubscriptionId(plan.subscriptionId)) {
+            pause(plan, GatewayMessage.INVALID_SIM)
+            return
+        }
+
+        val initialNetwork = network.activeNetwork
+        val available = MutableStateFlow(
+            network.getNetworkCapabilities(initialNetwork)?.hasCapability(
+                NetworkCapabilities.NET_CAPABILITY_INTERNET,
+            ) == true,
+        )
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private var observed = initialNetwork
+
+            override fun onAvailable(n: Network) {
+                observed = n
+            }
+
+            override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
+                if (n == observed) available.value = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }
+
+            override fun onLost(n: Network) {
+                if (n == observed) {
+                    observed = null
+                    available.value = false
+                }
+            }
+        }
+        val registered = runCatching { network.registerDefaultNetworkCallback(callback) }.isSuccess
+        if (!registered) {
+            // HTTPS attempts still work when the network callback cannot be registered.
+            available.value = true
+        }
+        try {
+            val bot = BotApi(profile.token)
+            available.combine(app.recoverySignals) { connected, signal -> connected to signal }
+                .collectLatest { (connected, _) ->
+                    if (connected) {
+                        publish(plan, GatewayMessage.CONNECTING)
+                        poll(plan, profile, bot)
+                    } else {
+                        publish(plan, GatewayMessage.WAITING_NETWORK)
+                    }
+                }
+        } finally {
+            if (registered) network.unregisterNetworkCallback(callback)
+        }
+    }
+
+    private suspend fun poll(plan: ProfileState, profile: BotProfile, bot: BotApi) = withContext(Dispatchers.IO) {
+        val transport by lazy { SimTransport(this@SenderService, plan.subscriptionId, profile.journalScope) }
+        var firstRequest = true
+        suspend fun <T> request(action: suspend () -> T): T {
+            if (!firstRequest) return action()
+            firstRequest = false
+            return firstPollWhileAwake(action)
+        }
+        var backoff = 2_000L
+        var offset = 0L
+        var nextReceipt = 0L
+        var journal: Journal? = null
+        try {
+            while (isActive && app.profiles.current === plan && app.canListen(plan)) {
+                try {
+                    if (plan.mode == ListenMode.CHECK) {
+                        val queued = request { bot.checkPoll() }
+                        publish(plan, GatewayMessage.ONLINE, success = true)
+                        if (queued) delay(10_000)
+                    } else {
+                        val attempts = journal ?: Journal(applicationContext, Journal.database(profile.journalScope))
+                            .also { journal = it }
+                        attempts.expirePending(System.currentTimeMillis() - 90_000)
+                        if (SystemClock.elapsedRealtime() >= nextReceipt) {
+                            nextReceipt = sendReceipts(bot, profile, attempts, plan)
+                        }
+                        val updates = request { bot.updates(offset) }
+                        publish(plan, GatewayMessage.ONLINE, success = true)
+                        if (updates.length() == 0) offset = 0
+                        for (i in 0 until updates.length()) {
+                            ensureActive()
+                            val update = updates.getJSONObject(i)
+                            val updateId = update.integer("update_id")
+                            if (updateId <= 0 || updateId == Long.MAX_VALUE) throw JSONException("Invalid update ID")
+                            val now = System.currentTimeMillis()
+                            val command = parseCommand(update, profile.owner, plan.armedAt / 1000, now / 1000)
+                            if (command != null) {
+                                app.profiles.ifCurrent(plan) {
+                                    if (app.canSendSms()) {
+                                        dispatch(attempts, transport, profile.owner, command, now)
+                                    }
+                                }
+                            }
+                            offset = maxOf(offset, updateId + 1)
+                        }
+                    }
+                    backoff = 2_000L
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: BotError) {
+                    val message = when (error.status) {
+                        401, 404 -> {
+                            pause(plan, GatewayMessage.TOKEN_REJECTED)
+                            return@withContext
+                        }
+                        409 -> GatewayMessage.POLL_CONFLICT
+                        429 -> GatewayMessage.RATE_LIMITED
+                        else -> GatewayMessage.CONNECTION_ERROR
+                    }
+                    publish(plan, message)
+                    delay(maxOf(backoff, error.retryAfterMillis()))
+                    backoff = (backoff * 2).coerceAtMost(30_000)
+                } catch (error: IOException) {
+                    val message = when (error) {
+                        is UnknownHostException -> GatewayMessage.DNS_ERROR
+                        is SSLException -> GatewayMessage.TLS_ERROR
+                        is InterruptedIOException -> GatewayMessage.REQUEST_TIMEOUT
+                        else -> GatewayMessage.CONNECTION_ERROR
+                    }
+                    publish(plan, message)
+                    delay(backoff)
+                    backoff = (backoff * 2).coerceAtMost(30_000)
+                } catch (_: JSONException) {
+                    publish(plan, GatewayMessage.CONNECTION_ERROR)
+                    delay(backoff)
+                    backoff = (backoff * 2).coerceAtMost(30_000)
+                } catch (_: RuntimeException) {
+                    publish(plan, GatewayMessage.LOCAL_ERROR)
+                    delay(30_000)
+                }
+            }
+        } finally {
+            journal?.close()
+        }
+    }
+
+    private suspend fun <T> firstPollWhileAwake(action: suspend () -> T): T {
+        // Keep the CPU awake for the first poll of this connection, including a screen-off restart.
+        val lock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CastoriceGateway:SenderService.firstPoll")
+        lock.setReferenceCounted(false)
+        lock.acquire(45_000L)
+        try {
+            return action()
+        } finally {
+            if (lock.isHeld) lock.release()
+        }
+    }
+
+    private suspend fun sendReceipts(bot: BotApi, profile: BotProfile, journal: Journal, plan: ProfileState): Long {
+        try {
+            repeat(4) {
+                currentCoroutineContext().ensureActive()
+                if (app.profiles.current !== plan || !app.canSendSms()) return 0
+                val receipt = journal.nextReceipt(profile.owner) ?: return 0
+                bot.receipt(profile.owner, receipt.messageId, checkNotNull(receipt.state.receipt))
+                journal.markReported(receipt.id)
+            }
+            return 0
+        } catch (error: BotError) {
+            if (error.status == 401 || error.status == 404) throw error
+            return SystemClock.elapsedRealtime() + maxOf(30_000, error.retryAfterMillis())
+        } catch (_: IOException) {
+            return SystemClock.elapsedRealtime() + 30_000
+        } catch (_: JSONException) {
+            return SystemClock.elapsedRealtime() + 30_000
+        }
+    }
+
+    private suspend fun pause(plan: ProfileState, reason: GatewayMessage) {
+        withContext(Dispatchers.Main.immediate) {
+            if (app.profiles.pause(plan, reason)) app.stopListener()
+        }
+    }
+
+    private suspend fun publish(plan: ProfileState, message: GatewayMessage, success: Boolean = false) {
+        withContext(Dispatchers.Main.immediate) {
+            if (app.profiles.current === plan) {
+                val changed = app.status.value.message != message
+                app.updateStatus(message, success = success)
+                if (changed || message == GatewayMessage.CONNECTING) {
+                    notifications.notify(NOTIFICATION, notification(message))
+                }
+            }
+        }
+    }
+
+    private fun notification(message: GatewayMessage): Notification {
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE)
+        val pause = PendingIntent.getBroadcast(this, 0, Intent(this, NotificationPauseReceiver::class.java),
+            PendingIntent.FLAG_IMMUTABLE)
+        val title = if (app.profiles.current.mode == ListenMode.CHECK) R.string.mode_check else R.string.app_name
+        return Notification.Builder(this, CHANNEL)
+            .setContentTitle(getString(title))
+            .setContentText(getString(message.text))
+            .setSmallIcon(R.drawable.ic_gateway)
+            .setContentIntent(open)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setOnlyAlertOnce(true)
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, getString(R.string.pause), pause).build())
+            .build()
+    }
+
+    private fun BotError.retryAfterMillis() = retryAfterSeconds.coerceIn(0, 86_400) * 1000
+
+    private companion object {
+        const val CHANNEL = "s20-sms-sender"
+        const val NOTIFICATION = 701
+    }
+}

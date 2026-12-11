@@ -3,6 +3,7 @@
 /local.properties
 /signing.properties
 /keystore.properties
+/release-local/
 **/local-signing/
 **/.env
 **/.env.*
