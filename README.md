@@ -4,6 +4,8 @@ Castorice-TG SMS Gateway 在 Telegram 机器人私聊中接收指令，通过 An
 
 ## 安装与使用
 
+签名 APK 和 SHA‑256 校验文件在 [GitHub Releases](https://github.com/Kokomi-maomeng/Castorice-TG-SMS-Gateway/releases/latest)。
+
 1. 安装签名 APK。在 Telegram 中打开专用机器人的私聊并点击「开始」，准备机器人的令牌和本人的数字用户 ID。已有 Webhook 或轮询客户端需要先解除占用。
 2. 在应用中验证并保存绑定。可以先选择「只检查连接」。此模式检查 Telegram 轮询并保留待处理更新。
 3. 在 Android 系统设置中选择默认短信 SIM。在应用中确认开启短信发送并授权。启用时会记住当时选择的 SIM。
@@ -40,6 +42,8 @@ Castorice-TG SMS Gateway 在 Telegram 机器人私聊中接收指令，通过 An
 Windows PowerShell 使用 `.\gradlew.bat` 执行同样的任务。Gradle 在 `app/build/outputs/apk/release/` 生成未签名 APK。连接 Android 设备可运行仪器测试。应用内的「运行本地自检」使用模拟提交和独立 SQLite 库，可验证格式、单段限制、去重和回执状态。
 
 发行包使用独立应用 ID `app.castorice.smsgateway`。原型部署可由持有既有签名的维护者用 `-PlegacyInstall=true` 构建 `local.s20.smsdispatch` 的数据保留升级包。以同一证书签名并覆盖安装可保留原型的绑定、暂停、SIM 和去重记录。 [Android APK 签名与更新](https://developer.android.com/studio/publish/app-signing)
+
+维护者可参照 [发布流程](docs/releasing.md) 完成构建、隐私检查与下载验签。
 
 ## 许可证
 
