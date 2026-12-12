@@ -30,7 +30,8 @@
     <string name="stop_check">Stop connection check</string>
     <string name="enable_send">Enable SMS sending</string>
     <string name="enable_confirm">Enable</string>
-    <string name="enable_explanation">This allows new commands from your bound private chat to send one SMS per command through the default SMS SIM. Your carrier may charge for each SMS.</string>
+    <string name="enable_explanation">This allows new commands from your bound private chat to send one SMS per command through the default SMS SIM. Your carrier may charge for each SMS. Some phones also show a system confirmation when you send.</string>
+    <string name="receipt_pending">A Telegram reply could not be sent yet. The gateway will retry.</string>
     <string name="pause">Pause sending</string>
     <string name="bot_bound">Bot bound</string>
     <string name="bot_unbound">Bind a Telegram bot</string>

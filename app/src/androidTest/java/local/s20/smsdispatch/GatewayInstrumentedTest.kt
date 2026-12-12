@@ -1,5 +1,6 @@
 package local.s20.smsdispatch
 
+import android.app.Activity
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.database.sqlite.SQLiteDatabase
@@ -8,7 +9,9 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -33,7 +36,7 @@ class GatewayInstrumentedTest {
 
     @Test
     fun rulesAndSimulatedTelephony() {
-        assertEquals(37, LocalVerification.run(context))
+        assertEquals(40, LocalVerification.run(context))
     }
 
     @Test
@@ -67,17 +70,64 @@ class GatewayInstrumentedTest {
             assertEquals(ListenMode.PAUSED, ProfileStore(fixture).current.mode)
             assertEquals(original.armedAt, prefs.getLong("armed_at", 0))
             assertEquals(GatewayMessage.SYSTEM_STOP, store.current.pauseReason)
-            assertTrue(store.pause())
-            assertEquals(ListenMode.PAUSED, ProfileStore(fixture).current.mode)
 
             val other = 7_800_001L
             assertTrue(store.saveBinding(store.current, token(other), OWNER, other))
             assertEquals(other, store.load(store.current)?.journalScope)
+            assertEquals(ListenMode.PAUSED, ProfileStore(fixture).current.mode)
+            assertEquals(0L, store.current.armedAt)
+            assertEquals(false, store.current.checkOnly)
+            try {
+                store.arm(store.current, Int.MAX_VALUE)
+                fail("Android's dynamic default SIM sentinel was accepted")
+            } catch (_: IllegalStateException) {
+                assertEquals(ListenMode.PAUSED, store.current.mode)
+            }
             assertTrue(store.saveBinding(store.current, originalToken, OWNER, LEGACY_BOT))
             assertEquals(0L, store.load(store.current)?.journalScope)
+            assertTrue(store.arm(store.current, 2))
+            assertTrue(store.pause())
             assertEquals(ListenMode.PAUSED, ProfileStore(fixture).current.mode)
         } finally {
             base.deleteSharedPreferences(preferencesName)
+        }
+    }
+
+    @Test
+    fun lateAndroidResultReopensReceiptWithoutResendingOrOverwritingACallback() = runBlocking {
+        val base = context
+        check(base.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+        val scope = 7_800_002L
+        val database = Journal.database(scope)
+        check(!base.getDatabasePath(database).exists())
+        try {
+            Journal(base, database).use { journal ->
+                val id = journal.record(OWNER, 42, 100, AttemptState.PENDING)
+                assertTrue(id > 0)
+                journal.expirePending(100)
+                val unknown = checkNotNull(journal.nextReceipt(OWNER))
+                assertEquals(AttemptState.UNKNOWN, unknown.state)
+                assertTrue(journal.markReported(unknown))
+                assertNull(journal.nextReceipt(OWNER))
+
+                SmsResultReceiver.callback(base, scope, id).send(Activity.RESULT_OK)
+                val completed = withTimeout(5_000) {
+                    var result = journal.nextReceipt(OWNER)
+                    while (result == null) {
+                        delay(25)
+                        result = journal.nextReceipt(OWNER)
+                    }
+                    result
+                }
+                assertEquals(AttemptState.SUBMITTED, completed.state)
+                assertFalse(journal.markReported(unknown))
+                assertEquals(-1L, journal.record(OWNER, 42, 110, AttemptState.PENDING))
+                assertFalse(journal.result(id, AttemptState.FAILED))
+                assertTrue(journal.markReported(completed))
+                assertNull(journal.nextReceipt(OWNER))
+            }
+        } finally {
+            base.deleteDatabase(database)
         }
     }
 

@@ -62,7 +62,7 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val subscription = SubscriptionManager.getDefaultSmsSubscriptionId()
-        if (!SubscriptionManager.isValidSubscriptionId(subscription)) {
+        if (!SubscriptionManager.isUsableSubscriptionId(subscription)) {
             showError(R.string.status_invalid_sim)
             return
         }

@@ -30,7 +30,8 @@
     <string name="stop_check">停止连接检查</string>
     <string name="enable_send">开启短信发送</string>
     <string name="enable_confirm">开启</string>
-    <string name="enable_explanation">开启后，绑定私聊的新指令可通过默认短信 SIM 发信，每条指令最多提交一条短信。运营商可能按条收费。</string>
+    <string name="enable_explanation">开启后，绑定私聊的新指令可通过默认短信 SIM 发信，每条指令最多提交一条短信。运营商可能按条收费。部分手机发信时还会弹出系统确认。</string>
+    <string name="receipt_pending">Telegram 回执暂未发出，网关会继续重试。</string>
     <string name="pause">暂停发送</string>
     <string name="bot_bound">机器人已绑定</string>
     <string name="bot_unbound">绑定 Telegram 机器人</string>

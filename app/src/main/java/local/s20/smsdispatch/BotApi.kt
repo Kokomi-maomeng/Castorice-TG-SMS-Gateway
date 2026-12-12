@@ -74,7 +74,7 @@ internal class BotApi(private val token: String, private val http: OkHttpClient 
                 override fun onResponse(call: Call, response: Response) {
                     continuation.resumeWith(runCatching {
                         response.use {
-                            val source = it.body.source()
+                            val source = it.body?.source() ?: throw IOException("Missing Bot API response body")
                             if (source.request(1_048_577)) throw IOException("Bot API response too large")
                             val json = if (it.isSuccessful || it.code == 429) JSONObject(source.readUtf8()) else null
                             if (!it.isSuccessful || json?.optBoolean("ok") != true) {

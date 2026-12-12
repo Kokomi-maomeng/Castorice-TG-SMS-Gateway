@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.telephony.SmsManager
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -26,15 +27,10 @@ internal class SimTransport(
     override fun isSinglePart(body: String): Boolean = sms.divideMessage(body).size == 1
 
     override fun submit(command: SmsCommand.Send, attemptId: Long) {
-        val uri = Uri.Builder().scheme("s20sms").authority("result").appendPath(attemptId.toString())
-        if (scope != 0L) uri.appendQueryParameter("bot", scope.toString())
-        val result = Intent(context, SmsResultReceiver::class.java)
-            .setAction(SmsResultReceiver.ACTION)
-            .setData(uri.build())
-        val callback = PendingIntent.getBroadcast(context, 0, result,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
+        val callback = SmsResultReceiver.callback(context, scope, attemptId)
         try {
             sms.sendTextMessage(command.recipient, null, command.body, callback, null)
+            Log.i("CastoriceGateway", "sms_requested_from_android")
         } catch (failure: RuntimeException) {
             callback.cancel()
             throw failure
@@ -65,13 +61,15 @@ class SmsResultReceiver : BroadcastReceiver() {
         val scope = uri.getQueryParameter("bot")?.let {
             it.toLongOrNull()?.takeIf(ProfileStore::validUserId) ?: return
         } ?: 0L
-        val state = if (resultCode == Activity.RESULT_OK) AttemptState.SUBMITTED else AttemptState.FAILED
+        val code = resultCode
+        val state = if (code == Activity.RESULT_OK) AttemptState.SUBMITTED else AttemptState.FAILED
         val pending = goAsync()
         context.gateway.scope.launch(Dispatchers.IO) {
             try {
-                Journal(context.applicationContext, Journal.database(scope)).use { it.result(id, state) }
+                val stored = Journal(context.applicationContext, Journal.database(scope)).use { it.result(id, state) }
+                Log.i("CastoriceGateway", "sms_result=" + state.name + " code=" + code + " stored=" + stored)
             } catch (_: RuntimeException) {
-                // The attempt expires as unknown if the callback cannot record a result.
+                Log.w("CastoriceGateway", "sms_result_write_failed")
             } finally {
                 pending.finish()
             }
@@ -79,6 +77,14 @@ class SmsResultReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        internal const val ACTION = "local.s20.smsdispatch.SMS_RESULT"
+        private const val ACTION = "local.s20.smsdispatch.SMS_RESULT"
+
+        internal fun callback(context: Context, scope: Long, attemptId: Long): PendingIntent {
+            val uri = Uri.Builder().scheme("s20sms").authority("result").appendPath(attemptId.toString())
+            if (scope != 0L) uri.appendQueryParameter("bot", scope.toString())
+            val result = Intent(context, SmsResultReceiver::class.java).setAction(ACTION).setData(uri.build())
+            return PendingIntent.getBroadcast(context, 0, result,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
+        }
     }
 }

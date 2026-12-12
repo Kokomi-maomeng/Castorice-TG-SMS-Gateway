@@ -68,13 +68,15 @@ internal class ProfileStore(context: Context) {
                 putLong("owner", owner)
                 putLong("legacy_bot_id", oldBot ?: 0)
                 putLong("journal_scope", if (oldBot == botId) 0 else botId)
+                putLong("armed_at", 0)
+                putBoolean("check_only", false)
                 remove("sim")
                 remove("pause_reason")
             }
         }
 
     fun arm(expected: ProfileState, subscriptionId: Int): Boolean = ifCurrent(expected) {
-        check(current.hasBinding && SubscriptionManager.isValidSubscriptionId(subscriptionId))
+        check(current.hasBinding && SubscriptionManager.isUsableSubscriptionId(subscriptionId))
         update {
             putLong("armed_at", System.currentTimeMillis())
             putInt("sim", subscriptionId)

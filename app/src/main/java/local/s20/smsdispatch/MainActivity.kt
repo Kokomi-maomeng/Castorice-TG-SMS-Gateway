@@ -271,6 +271,10 @@ private fun ListenerCard(profile: ProfileState, status: ListenerStatus, smsGrant
             if (profile.mode == ListenMode.CHECK) {
                 Text(stringResource(R.string.check_description), style = MaterialTheme.typography.bodyMedium)
             }
+            if (profile.mode == ListenMode.SEND && status.receiptProblem) {
+                Text(stringResource(R.string.receipt_pending), style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
             if (status.lastSuccess > 0 && profile.hasBinding) {
                 val locale = LocalConfiguration.current.locales[0]
                 val time = remember(status.lastSuccess, locale) {

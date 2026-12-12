@@ -57,6 +57,7 @@ internal data class ListenerStatus(
     val message: GatewayMessage,
     val lastSuccess: Long,
     val running: Boolean = false,
+    val receiptProblem: Boolean = false,
 )
 
 internal enum class StartTrigger { ACTIVITY, BOOT, UPGRADE, WATCHDOG, SYSTEM }
@@ -126,8 +127,12 @@ class GatewayApp : Application() {
     }
 
     internal fun stopListener() {
-        stopService(Intent(this, SenderService::class.java))
-        WorkManager.getInstance(this).cancelUniqueWork(RECOVERY_WORK)
+        val state = profiles.current
+        if (state.mode != ListenMode.PAUSED) return
+        profiles.ifCurrent(state) {
+            stopService(Intent(this, SenderService::class.java))
+            WorkManager.getInstance(this).cancelUniqueWork(RECOVERY_WORK)
+        }
     }
 
     internal fun recordServiceStarted(trigger: StartTrigger) {
@@ -149,13 +154,20 @@ class GatewayApp : Application() {
         val previous = currentStatus.value
         val time = if (success) System.currentTimeMillis() else previous.lastSuccess
         if (success) metadata.edit { putLong("last_success", time) }
-        currentStatus.value = ListenerStatus(message, time, running)
+        currentStatus.value = previous.copy(message = message, lastSuccess = time, running = running)
         if (previous.message != message) Log.i(LOG_TAG, "listener_state=" + message.name)
     }
 
     internal fun clearLastPoll() {
         metadata.edit { remove("last_success") }
-        currentStatus.value = currentStatus.value.copy(lastSuccess = 0)
+        currentStatus.value = currentStatus.value.copy(lastSuccess = 0, receiptProblem = false)
+    }
+
+    internal fun updateReceiptProblem(reason: String?) {
+        val previous = currentStatus.value
+        if (previous.receiptProblem == (reason != null)) return
+        currentStatus.value = previous.copy(receiptProblem = reason != null)
+        if (reason != null) Log.w(LOG_TAG, "telegram_receipt_pending reason=" + reason)
     }
 
     internal fun honorUserStop() {

@@ -1,6 +1,7 @@
 package local.s20.smsdispatch
 
 import android.app.Notification
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -15,6 +16,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.telephony.SubscriptionManager
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +57,19 @@ class SenderService : Service() {
             CHANNEL, getString(R.string.notification_channel), NotificationManager.IMPORTANCE_LOW,
         ))
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING else 0
-        startForeground(NOTIFICATION, notification(GatewayMessage.CONNECTING), type)
+        val startFailure = try {
+            startForeground(NOTIFICATION, notification(GatewayMessage.CONNECTING), type)
+            null
+        } catch (_: ForegroundServiceStartNotAllowedException) {
+            GatewayMessage.BACKGROUND_BLOCKED
+        } catch (_: SecurityException) {
+            GatewayMessage.OPEN_FAILED
+        }
+        if (startFailure != null) {
+            app.updateStatus(startFailure)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         app.honorUserStop()
         if (!app.canListen(app.profiles.current)) {
             stopSelf(startId)
@@ -91,7 +105,7 @@ class SenderService : Service() {
             pause(plan, GatewayMessage.INVALID_PROFILE)
             return
         }
-        if (plan.mode == ListenMode.SEND && !SubscriptionManager.isValidSubscriptionId(plan.subscriptionId)) {
+        if (plan.mode == ListenMode.SEND && !SubscriptionManager.isUsableSubscriptionId(plan.subscriptionId)) {
             pause(plan, GatewayMessage.INVALID_SIM)
             return
         }
@@ -245,18 +259,32 @@ class SenderService : Service() {
             repeat(4) {
                 currentCoroutineContext().ensureActive()
                 if (app.profiles.current !== plan || !app.canSendSms()) return 0
-                val receipt = journal.nextReceipt(profile.owner) ?: return 0
+                val receipt = journal.nextReceipt(profile.owner) ?: run {
+                    reportReceiptProblem(plan, null)
+                    return 0
+                }
                 bot.receipt(profile.owner, receipt.messageId, checkNotNull(receipt.state.receipt))
-                journal.markReported(receipt.id)
+                journal.markReported(receipt)
+                Log.i("CastoriceGateway", "telegram_receipt=" + receipt.state.name)
+                reportReceiptProblem(plan, null)
             }
             return 0
         } catch (error: BotError) {
             if (error.status == 401 || error.status == 404) throw error
+            reportReceiptProblem(plan, "API_" + error.status)
             return SystemClock.elapsedRealtime() + maxOf(30_000, error.retryAfterMillis())
         } catch (_: IOException) {
+            reportReceiptProblem(plan, "CONNECTION")
             return SystemClock.elapsedRealtime() + 30_000
         } catch (_: JSONException) {
+            reportReceiptProblem(plan, "INVALID_RESPONSE")
             return SystemClock.elapsedRealtime() + 30_000
+        }
+    }
+
+    private suspend fun reportReceiptProblem(plan: ProfileState, reason: String?) {
+        withContext(Dispatchers.Main.immediate) {
+            if (app.profiles.current === plan) app.updateReceiptProblem(reason)
         }
     }
 
