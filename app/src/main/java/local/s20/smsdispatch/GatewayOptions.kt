@@ -110,7 +110,7 @@ internal enum class Template(val initial: String, private val required: String, 
 
     fun valid(pattern: String) = pattern.length <= 500 && '\u0000' !in pattern &&
         pattern.indexOf(required) >= 0 && pattern.indexOf(required) == pattern.lastIndexOf(required) &&
-        fields.fold(pattern) { text, field -> text.replace(field, "") }.none { it == '{' || it == '}' }
+        placeholder.replace(pattern) { if (it.value in fields) "" else it.value }.none { it == '{' || it == '}' }
 
     // Never interpret placeholders in an SMS or sender name as a second template.
     fun render(pattern: String, body: String, sender: String = "", sim: String = "",

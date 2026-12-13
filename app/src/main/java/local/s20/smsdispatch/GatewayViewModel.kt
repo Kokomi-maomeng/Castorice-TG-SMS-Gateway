@@ -2,6 +2,7 @@ package local.s20.smsdispatch
 
 import android.Manifest
 import android.app.Application
+import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,6 +12,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.security.SecureRandom
+
+internal class BindingCode(private val issuedAt: Long = SystemClock.elapsedRealtime()) {
+    val value = (SecureRandom().nextInt(90_000_000) + 10_000_000).toString()
+
+    fun remainingMillis(now: Long = SystemClock.elapsedRealtime()) =
+        (issuedAt + 300_000L - now).coerceAtLeast(0L)
+}
 
 internal data class Feedback(@get:StringRes val message: Int, val error: Boolean = false, val count: Int? = null)
 internal data class ScreenOperation(val busy: Boolean = false, val feedback: Feedback? = null)
@@ -51,7 +60,8 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         refreshDevice()
     }
 
-    internal fun bind(tokenInput: String, ownerInput: String, incoming: Boolean, code: String?) {
+    internal fun bind(tokenInput: String, ownerInput: String, incoming: Boolean, code: BindingCode?) {
+        if (code?.remainingMillis() == 0L) return showError(R.string.code_expired)
         val token = tokenInput.trim()
         val entered = ownerInput.trim().toLongOrNull()
         if (ProfileStore.botIdFromToken(token) == null ||
@@ -62,10 +72,11 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         val plan = store.current
         runOperation(R.string.binding_progress) {
             val api = BotApi(token)
-            val owner = if (code != null) api.findOwner(code) ?: return@runOperation Feedback(
+            val owner = if (code != null) api.findOwner(code.value) ?: return@runOperation Feedback(
                 R.string.code_missing, error = true,
             ) else checkNotNull(entered)
             val verified = api.verify(owner, incoming)
+            if (code?.remainingMillis() == 0L) return@runOperation Feedback(R.string.code_expired, error = true)
             if (!store.saveBinding(plan, token, owner, verified.id, verified.username, incoming)) return@runOperation changed()
             if (!incoming) withContext(Dispatchers.Main.immediate) { app.clearLastPoll() }
             Feedback(R.string.binding_saved)

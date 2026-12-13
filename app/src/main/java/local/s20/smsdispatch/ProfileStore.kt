@@ -54,6 +54,10 @@ internal data class ProfileState(
             armedAt > 0 -> ListenMode.SEND
             else -> ListenMode.PAUSED
         }
+
+    fun canEditBinding(incoming: Boolean) =
+        if (incoming) !receive.enabled
+        else mode == ListenMode.PAUSED && (!receive.enabled || receive.separate)
 }
 
 internal class BotProfile(val token: String, val owner: Long, val journalScope: Long)
@@ -92,7 +96,7 @@ internal class ProfileStore(context: Context) {
     fun saveBinding(expected: ProfileState, token: String, owner: Long, botId: Long,
                     username: String = "", incoming: Boolean = false): Boolean =
         ifCurrent(expected) {
-            check(canEditBinding(expected, incoming))
+            check(expected.canEditBinding(incoming))
             require(validUserId(owner) && validUserId(botId) && botIdFromToken(token) == botId)
             val envelope = sealToken(token)
             if (incoming) {
@@ -125,12 +129,8 @@ internal class ProfileStore(context: Context) {
             }
         }
 
-    fun canEditBinding(plan: ProfileState, incoming: Boolean) =
-        if (incoming) !plan.receive.enabled
-        else plan.mode == ListenMode.PAUSED && (!plan.receive.enabled || plan.receive.separate)
-
     fun forget(expected: ProfileState, incoming: Boolean) = ifCurrent(expected) {
-        check(canEditBinding(expected, incoming))
+        check(expected.canEditBinding(incoming))
         val prefix = if (incoming) "in_" else ""
         val inherited = if (!incoming && !preferences.contains("journal_scope")) expected.binding?.id else null
         update {

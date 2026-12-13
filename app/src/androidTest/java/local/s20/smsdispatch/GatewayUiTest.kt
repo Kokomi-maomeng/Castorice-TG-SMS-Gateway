@@ -53,6 +53,24 @@ class GatewayUiTest {
     }
 
     @Test
+    fun renewCodeAndSwitchBindingMethodWithoutCredentials() {
+        layout(320, 1.45f)
+        fun text(id: Int) = rule.onNodeWithText(rule.activity.getString(id))
+        rule.onNodeWithTag("open_drawer").performClick()
+        rule.onNodeWithTag("nav_SETTINGS").performClick()
+        text(R.string.bind_bot).performScrollTo().performClick()
+        rule.onNodeWithText("/bind ", substring = true).performScrollTo().assertIsDisplayed()
+        text(R.string.refresh_code).performScrollTo().performClick()
+        text(R.string.enter_id).performScrollTo().performClick()
+        rule.onNodeWithText("/bind ", substring = true).assertDoesNotExist()
+        text(R.string.use_code).performScrollTo().performClick()
+        text(R.string.refresh_code).performScrollTo().assertIsDisplayed()
+        text(R.string.verify_binding).assertIsNotEnabled()
+        text(android.R.string.cancel).performClick()
+        rule.onNodeWithTag("page_SETTINGS").assertIsDisplayed()
+    }
+
+    @Test
     fun backClosesOnlyTopLayerAndEditorCanBeCancelled() {
         layout(384, 1f)
         rule.onNodeWithTag("open_drawer").performClick()

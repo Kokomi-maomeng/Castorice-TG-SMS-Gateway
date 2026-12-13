@@ -165,7 +165,9 @@
     <string name="code_step">Send this line directly to your bot in private, then verify here within five minutes. Keep it private.</string>
     <string name="enter_id">Enter numeric user ID instead</string>
     <string name="use_code">Use a private chat code</string>
-    <string name="code_missing">Code not found. Check the bot and code or enter your numeric ID.</string>
+    <string name="code_missing">Code not found. Check the bot. If updates are backed up or another app is polling, use your own numeric ID.</string>
+    <string name="code_expired">Code expired. Generate a new code and send it to your bot in private.</string>
+    <string name="refresh_code">Generate new code</string>
     <string name="permission_denied">Permission unavailable. Check app permissions in Android.</string>
     <string name="appearance">Appearance</string>
     <string name="system">System</string>

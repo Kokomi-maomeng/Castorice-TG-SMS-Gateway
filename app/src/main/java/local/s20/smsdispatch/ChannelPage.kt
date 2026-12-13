@@ -26,7 +26,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
-import java.security.SecureRandom
 
 @Composable
 internal fun ChannelPage(screen: Screen, incoming: Boolean) {
@@ -190,8 +189,7 @@ internal fun BindingPanel(screen: Screen, incoming: Boolean) {
     val (model, plan) = screen
     val binding = if (incoming) plan.receive.binding else plan.binding
     val custom = incoming && plan.receive.separate
-    val editable = if (incoming) !plan.receive.enabled
-        else plan.mode == ListenMode.PAUSED && (!plan.receive.enabled || plan.receive.separate)
+    val editable = plan.canEditBinding(incoming)
     var editing by remember { mutableStateOf(false) }
     var forget by remember { mutableStateOf(false) }
     val removeLabel = str(if (custom) R.string.use_shared else R.string.unbind)
@@ -222,7 +220,12 @@ private fun BindingDialog(screen: Screen, incoming: Boolean, dismiss: () -> Unit
     var token by remember { mutableStateOf("") }
     var owner by remember { mutableStateOf("") }
     var auto by remember { mutableStateOf(true) }
-    val code = remember { (SecureRandom().nextInt(90_000_000) + 10_000_000).toString() }
+    var code by remember { mutableStateOf(BindingCode()) }
+    var expired by remember(code) { mutableStateOf(false) }
+    LaunchedEffect(code) {
+        delay(code.remainingMillis())
+        expired = true
+    }
     val feedback = screen.operation.feedback
     LaunchedEffect(feedback) { if (feedback?.message == R.string.binding_saved) dismiss() }
     AlertDialog(onDismissRequest = { if (screen.ready) dismiss() },
@@ -235,23 +238,30 @@ private fun BindingDialog(screen: Screen, incoming: Boolean, dismiss: () -> Unit
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
                 if (auto) {
-                    Caption(str(R.string.code_step))
-                    SelectionContainer { Text("/bind $code", style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.primary) }
+                    if (expired) Caption(str(R.string.code_expired), error = true)
+                    else {
+                        Caption(str(R.string.code_step))
+                        SelectionContainer { Text("/bind ${code.value}", style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.primary) }
+                    }
+                    TextButton({
+                        screen.model.dismissFeedback()
+                        code = BindingCode()
+                    }, enabled = screen.ready) { Text(str(R.string.refresh_code)) }
                 } else {
                     OutlinedTextField(owner, { if (it.length <= 16) owner = it.trim() }, Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.medium, label = { Text(str(R.string.owner_id)) }, enabled = screen.ready, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 }
-                TextButton({ auto = !auto }, enabled = screen.ready) {
+                TextButton({ screen.model.dismissFeedback(); auto = !auto }, enabled = screen.ready) {
                     Text(str(if (auto) R.string.enter_id else R.string.use_code))
                 }
-                feedback?.let { Caption(str(it.message), error = it.error) }
+                feedback?.takeUnless { auto && expired }?.let { Caption(str(it.message), error = it.error) }
             }
         },
         confirmButton = {
             TextButton({ screen.model.bind(token, owner, incoming, code.takeIf { auto }) },
-                enabled = screen.ready && token.isNotBlank() && (auto || owner.isNotBlank())) {
+                enabled = screen.ready && token.isNotBlank() && (if (auto) !expired else owner.isNotBlank())) {
                 Text(str(R.string.verify_binding))
             }
         },

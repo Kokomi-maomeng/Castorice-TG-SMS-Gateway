@@ -165,7 +165,9 @@
     <string name="code_step">在你与机器人的私聊中发送下面一行，5 分钟内回到这里验证。请勿转发给别人。</string>
     <string name="enter_id">改用数字用户 ID</string>
     <string name="use_code">使用私聊短码</string>
-    <string name="code_missing">没有找到短码。确认已发送给此机器人，或改用数字 ID。</string>
+    <string name="code_missing">没有找到短码。请确认发给了当前机器人。若有大量积压消息或其他程序在轮询，请改用本人的数字 ID。</string>
+    <string name="code_expired">短码已过期。请生成新短码，再发到机器人私聊。</string>
+    <string name="refresh_code">生成新短码</string>
     <string name="permission_denied">未获授权，请在系统应用权限中检查。</string>
     <string name="appearance">外观</string>
     <string name="system">跟随系统</string>

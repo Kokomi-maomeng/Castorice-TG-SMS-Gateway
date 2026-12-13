@@ -140,7 +140,7 @@ class GatewayV11Test {
             assertEquals(owner, store.load(plan)?.owner)
             assertEquals(3, plan.receive.sim)
             assertEquals(2, plan.subscriptionId)
-            assertFalse(store.canEditBinding(plan, true))
+            assertFalse(plan.canEditBinding(true))
             assertTrue(store.pause(plan))
             assertTrue(store.current.receive.enabled)
             assertTrue(store.configureReceive(store.current, false))
@@ -148,7 +148,7 @@ class GatewayV11Test {
             assertTrue(store.configureReceive(store.current, true))
             assertNull(store.loadIncoming(session))
             assertEquals(owner, store.loadIncoming(store.current.receive.session)?.owner)
-            assertFalse(store.canEditBinding(store.current, false))
+            assertFalse(store.current.canEditBinding(false))
             assertTrue(store.holdAfterSystemStop(store.current))
             assertFalse(ProfileStore(fixture).current.receive.enabled)
         } finally {

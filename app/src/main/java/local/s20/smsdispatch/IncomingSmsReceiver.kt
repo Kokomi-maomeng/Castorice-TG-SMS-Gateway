@@ -69,6 +69,16 @@ internal fun readSms(context: Context, intent: Intent): IncomingSms? {
 
 internal data class ForwardStatus(val queued: Int = 0, val lastForward: Long = 0, val error: Int? = null)
 
+// A full batch is progress. Only failures should incur WorkManager retry backoff.
+internal inline fun forwardBatch(
+    next: () -> Inbox.Item?,
+    scheduleMore: () -> Unit,
+    deliver: (Inbox.Item) -> Unit,
+) {
+    repeat(20) { deliver(next() ?: return) }
+    if (next() != null) scheduleMore()
+}
+
 internal class Forwarding(private val app: GatewayApp) {
     private val inbox by lazy { Inbox(app) }
     private val metadata = app.getSharedPreferences("inbox_runtime", Context.MODE_PRIVATE)
@@ -137,8 +147,12 @@ internal class Forwarding(private val app: GatewayApp) {
             if (metadata.getLong("retry", 0) > System.currentTimeMillis()) return false
             val profile = app.profiles.loadIncoming(session) ?: return true
             val bot = BotApi(profile.token)
-            repeat(20) {
-                val item = inbox.next(session) ?: return true
+            forwardBatch(
+                next = { inbox.next(session) },
+                scheduleMore = {
+                    if (app.profiles.current.receive.session == session) schedule(ExistingWorkPolicy.APPEND_OR_REPLACE)
+                },
+            ) { item ->
                 if (app.profiles.current.receive.session != session) return true
                 if (!app.granted(Manifest.permission.RECEIVE_SMS)) return problem(R.string.rx_permission)
                 bot.forward(profile.owner, item.parts[item.index])
@@ -154,7 +168,7 @@ internal class Forwarding(private val app: GatewayApp) {
                     refresh()
                 }
             }
-            return state.value.queued == 0
+            return true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: BotError) {
