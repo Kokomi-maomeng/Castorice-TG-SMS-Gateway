@@ -1,7 +1,7 @@
 package local.s20.smsdispatch
 
 import android.content.Context
-import android.telephony.SmsManager
+import android.telephony.SmsMessage
 import android.util.Log
 import org.json.JSONObject
 import java.util.UUID
@@ -63,15 +63,28 @@ internal object LocalVerification {
         verify(parse(text = sample.replace(body, " \u3000")) is SmsCommand.InvalidFormat)
         verify(parse(text = sample.replace(body, "【正文】")) is SmsCommand.InvalidFormat)
 
-        val sms = context.getSystemService(SmsManager::class.java)
+        val incoming = IncomingSms("example", "hello", 7, 1, NOW)
+        verify(incoming.matches(ANY_SIM))
+        verify(incoming.matches(7) && !incoming.matches(1))
+        verify(!incoming.copy(subscription = ANY_SIM).matches(7))
+        verify(Template.entries.all { it.valid(it.initial) })
+        verify(!Template.INCOMING.valid("{正文}{正文}"))
+        verify(!Template.RECEIPT.valid("OK"))
+        verify(Template.OUTGOING.render("SMS {正文}", "{时间}") == "SMS {时间}")
+        val unicode = "x".repeat(3999) + "🍵"
+        verify(telegramParts(unicode).let { it.size == 2 && it.joinToString("") == unicode && it.last() == "🍵" })
+        verify(ListenerStatus(GatewayMessage.ONLINE, NOW, running = true).stale(NOW + 90_000))
+        verify(AttemptState.fromAndroid(android.telephony.SmsManager.RESULT_ERROR_NO_SERVICE) == AttemptState.NO_SERVICE)
+
+        fun single(text: String) = SmsMessage.calculateLength(text, false).first() == 1
         val longText = "示".repeat(200)
-        verify(sms.divideMessage(command.body).size == 1)
-        verify(sms.divideMessage(longText).size > 1)
+        verify(single(command.body))
+        verify(!single(longText))
         val simulated = object : SmsTransport {
             var calls = 0
             var attempt = 0L
             var throwAtSubmit = false
-            override fun isSinglePart(body: String): Boolean = sms.divideMessage(body).size == 1
+            override fun isSinglePart(body: String): Boolean = single(body)
 
             override fun submit(command: SmsCommand.Send, attemptId: Long) {
                 calls++

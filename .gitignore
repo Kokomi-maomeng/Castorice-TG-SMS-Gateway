@@ -13,6 +13,21 @@
 *.pfx
 *.apk
 *.aab
+*.pem
+*.key
+*.dpapi
+*.jceks
+*.log
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.hprof
+**/local.properties
+**/signing.properties
+**/keystore.properties
+**/google-services.json
+**/service-account*.json
 
 # IDE and generated output
 /.idea/

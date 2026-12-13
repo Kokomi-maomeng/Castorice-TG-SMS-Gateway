@@ -36,7 +36,7 @@ class GatewayInstrumentedTest {
 
     @Test
     fun rulesAndSimulatedTelephony() {
-        assertEquals(40, LocalVerification.run(context))
+        assertEquals(50, LocalVerification.run(context))
     }
 
     @Test

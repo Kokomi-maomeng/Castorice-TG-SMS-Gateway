@@ -1,7 +1,7 @@
 package local.s20.smsdispatch
 
+import android.Manifest
 import android.app.Application
-import android.telephony.SubscriptionManager
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -13,105 +13,144 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal data class Feedback(@get:StringRes val message: Int, val error: Boolean = false, val count: Int? = null)
-
-internal data class ScreenOperation(
-    val busy: Boolean = false,
-    val feedback: Feedback? = null,
-    val savedBindings: Int = 0,
-)
+internal data class ScreenOperation(val busy: Boolean = false, val feedback: Feedback? = null)
 
 class GatewayViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application.gateway
+    private val store = app.profiles
     private val currentOperation = MutableStateFlow(ScreenOperation())
+    private val hardware = MutableStateFlow(DeviceState.read(app))
+    internal val device = hardware.asStateFlow()
     internal val operation = currentOperation.asStateFlow()
-    internal val profile get() = app.profiles.changes
+    internal val profile get() = store.changes
     internal val status get() = app.status
+    internal val forwarding get() = app.forwarding.status
+    internal val history get() = app.history.events
 
-    internal fun onVisible() {
-        app.requestStart(StartTrigger.ACTIVITY)
-        app.scheduleRecovery()
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { store.identifyLegacy() }.onFailure { app.history.add(R.string.status_invalid_profile) }
+        }
     }
 
-    internal fun bind(tokenInput: String, ownerInput: String) {
+    internal fun onVisible() {
+        refreshDevice()
+        app.requestStart(StartTrigger.ACTIVITY)
+        if (app.status.value.stale(System.currentTimeMillis())) app.recoverListener()
+        app.scheduleRecovery()
+        app.refreshInbox()
+    }
+
+    internal fun refreshDevice() {
+        viewModelScope.launch { hardware.value = withContext(Dispatchers.IO) { DeviceState.read(app) } }
+    }
+
+    internal fun reconnect() {
+        app.recoverListener(force = true)
+        app.refreshInbox()
+        refreshDevice()
+    }
+
+    internal fun bind(tokenInput: String, ownerInput: String, incoming: Boolean, code: String?) {
         val token = tokenInput.trim()
-        val owner = ownerInput.trim().toLongOrNull()
-        if (ProfileStore.botIdFromToken(token) == null || owner == null || !ProfileStore.validUserId(owner)) {
+        val entered = ownerInput.trim().toLongOrNull()
+        if (ProfileStore.botIdFromToken(token) == null ||
+            (code == null && (entered == null || !ProfileStore.validUserId(entered)))) {
             showError(R.string.binding_invalid)
             return
         }
-        val plan = app.profiles.current
+        val plan = store.current
         runOperation(R.string.binding_progress) {
-            val verifiedId = BotApi(token).verifyBinding(owner)
-            if (app.profiles.saveBinding(plan, token, owner, verifiedId)) {
-                withContext(Dispatchers.Main.immediate) {
-                    app.clearLastPoll()
-                    currentOperation.value = currentOperation.value.copy(
-                        savedBindings = currentOperation.value.savedBindings + 1,
-                    )
-                }
-                Feedback(R.string.binding_saved)
-            } else {
-                Feedback(R.string.settings_changed, error = true)
+            val api = BotApi(token)
+            val owner = if (code != null) api.findOwner(code) ?: return@runOperation Feedback(
+                R.string.code_missing, error = true,
+            ) else checkNotNull(entered)
+            val verified = api.verify(owner, incoming)
+            if (!store.saveBinding(plan, token, owner, verified.id, verified.username, incoming)) return@runOperation changed()
+            if (!incoming) withContext(Dispatchers.Main.immediate) { app.clearLastPoll() }
+            Feedback(R.string.binding_saved)
+        }
+    }
+
+    internal fun forget(incoming: Boolean) = modify { plan ->
+        store.forget(plan, incoming).also { if (it && !incoming) app.clearLastPoll() }
+    }
+
+    internal fun enableSending(sim: Int) {
+        if (!app.canSendSms()) return showError(R.string.status_missing_sms)
+        if (!app.smsCapable() || !DeviceState.read(app).canUse(sim, false)) {
+            return showError(R.string.status_invalid_sim)
+        }
+        modify { store.arm(it, sim) }
+    }
+
+    internal fun enableReceiving(sim: Int) {
+        if (!app.granted(Manifest.permission.RECEIVE_SMS)) return showError(R.string.rx_permission)
+        if (!app.smsCapable() || !DeviceState.read(app).canUse(sim, true)) {
+            return showError(R.string.status_invalid_sim)
+        }
+        val plan = store.current
+        runOperation(R.string.binding_progress) {
+            val profile = store.incomingTarget(plan) ?: return@runOperation changed()
+            val target = BotApi(profile.token).verify(profile.owner, receivingOnly = true)
+            if (!store.configureReceive(plan, true, sim, target)) return@runOperation changed()
+            app.history.add(R.string.rx_started, false)
+            withContext(Dispatchers.Main.immediate) { app.scheduleRecovery() }
+            Feedback(R.string.rx_started)
+        }
+    }
+
+    internal fun stopReceiving() = modify { plan ->
+        store.configureReceive(plan, false).also {
+            if (it) {
+                app.forwarding.stop()
+                app.history.add(R.string.rx_stopped, false)
             }
         }
     }
 
-    internal fun enableSending() {
-        if (!app.canSendSms()) {
-            showError(R.string.status_missing_sms)
-            return
-        }
-        val subscription = SubscriptionManager.getDefaultSmsSubscriptionId()
-        if (!SubscriptionManager.isUsableSubscriptionId(subscription)) {
-            showError(R.string.status_invalid_sim)
-            return
-        }
-        val plan = app.profiles.current
-        runOperation {
-            if (app.profiles.arm(plan, subscription)) {
-                withContext(Dispatchers.Main.immediate) { onVisible() }
-                null
-            } else {
-                Feedback(R.string.settings_changed, error = true)
-            }
-        }
+    internal fun startCheck() = modify { store.startCheck(it) }
+    internal fun pause() = modify { store.pause(it) }
+    internal fun quick(value: Boolean) = modify { store.setQuick(it, value) }
+    internal fun recovery(value: Boolean) = modify { store.setRecovery(it, value) }
+    internal fun poweredPolling(value: Boolean) = modify { store.setPoweredPolling(it, value) }
+    internal fun theme(value: ThemeChoice) = modify { store.setTheme(it, value) }
+    internal fun template(type: Template, value: String) = modify(R.string.template_saved) {
+        store.saveTemplate(it, type, value)
     }
 
-    internal fun startCheck() {
-        val plan = app.profiles.current
-        runOperation {
-            if (app.profiles.startCheck(plan)) {
-                withContext(Dispatchers.Main.immediate) { onVisible() }
-                null
-            } else {
-                Feedback(R.string.settings_changed, error = true)
-            }
-        }
-    }
-
-    internal fun pause() {
-        val plan = app.profiles.current
-        runOperation {
-            if (app.profiles.pause(plan)) withContext(Dispatchers.Main.immediate) { app.stopListener() }
-            null
-        }
-    }
+    internal fun clearHistory() = app.history.clear()
 
     internal fun selfCheck() = runOperation(R.string.self_check_progress) {
         Feedback(R.string.self_check_passed, count = LocalVerification.run(app))
     }
 
-    internal fun showError(@StringRes message: Int) {
-        if (!currentOperation.value.busy) {
-            currentOperation.value = currentOperation.value.copy(feedback = Feedback(message, error = true))
+    private fun changed() = Feedback(R.string.settings_changed, error = true)
+
+    private fun modify(@StringRes success: Int? = null, action: (ProfileState) -> Boolean) {
+        val plan = store.current
+        runOperation {
+            if (!action(plan)) return@runOperation changed()
+            withContext(Dispatchers.Main.immediate) {
+                if (store.current.mode == ListenMode.PAUSED) app.stopListener()
+                else app.requestStart(StartTrigger.ACTIVITY)
+                app.scheduleRecovery()
+            }
+            success?.let { Feedback(it) }
         }
     }
 
+    internal fun showError(@StringRes message: Int) {
+        if (!operation.value.busy) currentOperation.value = ScreenOperation(feedback = Feedback(message, error = true))
+    }
+
+    internal fun dismissFeedback() {
+        if (!operation.value.busy) currentOperation.value = ScreenOperation()
+    }
+
     private fun runOperation(@StringRes progress: Int? = null, action: suspend () -> Feedback?) {
-        if (currentOperation.value.busy) return
-        currentOperation.value = currentOperation.value.copy(
-            busy = true, feedback = progress?.let { Feedback(it) },
-        )
+        if (operation.value.busy) return
+        currentOperation.value = ScreenOperation(busy = true, feedback = progress?.let { Feedback(it) })
         viewModelScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) { action() }
@@ -134,7 +173,7 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
                 Feedback(if (progress == R.string.self_check_progress) R.string.self_check_failed
                     else R.string.status_local_error, error = true)
             }
-            currentOperation.value = currentOperation.value.copy(busy = false, feedback = result)
+            currentOperation.value = ScreenOperation(feedback = result)
         }
     }
 }

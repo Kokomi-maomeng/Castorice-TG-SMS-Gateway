@@ -17,14 +17,18 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 
 internal class BotApi(private val token: String, private val http: OkHttpClient = client) {
-    suspend fun verifyBinding(owner: Long): Long {
+    suspend fun verifyBinding(owner: Long) = verify(owner, receivingOnly = false).id
+
+    suspend fun verify(owner: Long, receivingOnly: Boolean): Binding {
         val bot = call("getMe").getJSONObject("result")
         val botId = bot.integer("id")
         if (!bot.optBoolean("is_bot") || botId != ProfileStore.botIdFromToken(token)) {
             throw BotError(401)
         }
-        val webhook = call("getWebhookInfo").getJSONObject("result")
-        if (webhook.getString("url").isNotEmpty()) throw BotError(409)
+        if (!receivingOnly) {
+            val webhook = call("getWebhookInfo").getJSONObject("result")
+            if (webhook.getString("url").isNotEmpty()) throw BotError(409)
+        }
         val chat = try {
             call("getChat", JSONObject().put("chat_id", owner)).getJSONObject("result")
         } catch (error: BotError) {
@@ -34,7 +38,24 @@ internal class BotApi(private val token: String, private val http: OkHttpClient 
         if (chat.optString("type") != "private" || chat.integer("id") != owner) {
             throw BotError(400, invalidChat = true)
         }
-        return botId
+        return Binding(botId, owner, bot.optString("username"))
+    }
+
+    suspend fun findOwner(code: String): Long? {
+        require(code.matches(Regex("[0-9]{8}")))
+        val pending = call("getUpdates", JSONObject().put("timeout", 0).put("limit", 100)).getJSONArray("result")
+        val now = System.currentTimeMillis() / 1000
+        return (0 until pending.length()).mapNotNull { index ->
+            val message = pending.optJSONObject(index)?.optJSONObject("message") ?: return@mapNotNull null
+            val id = message.optJSONObject("from")?.integer("id") ?: return@mapNotNull null
+            id.takeIf { ProfileStore.validUserId(it) && message.isOwnerMessage(it) &&
+                message.integer("date") in now - 300..now + 30 && message.optString("text").trim() == "/bind $code" }
+        }.distinct().singleOrNull()
+    }
+
+    suspend fun forward(owner: Long, text: String) {
+        call("sendMessage", JSONObject().put("chat_id", owner).put("text", text)
+            .put("link_preview_options", JSONObject().put("is_disabled", true)))
     }
 
     suspend fun updates(offset: Long): JSONArray = call("getUpdates", JSONObject()
@@ -51,6 +72,7 @@ internal class BotApi(private val token: String, private val http: OkHttpClient 
     suspend fun receipt(owner: Long, message: Long, text: String) {
         val reply = JSONObject().put("message_id", message).put("allow_sending_without_reply", true)
         call("sendMessage", JSONObject().put("chat_id", owner).put("text", text)
+            .put("link_preview_options", JSONObject().put("is_disabled", true))
             .put("reply_parameters", reply))
     }
 

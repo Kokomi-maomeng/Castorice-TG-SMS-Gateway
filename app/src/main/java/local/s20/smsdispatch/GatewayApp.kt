@@ -4,20 +4,26 @@ import android.Manifest
 import android.app.ActivityManager
 import android.app.Application
 import android.app.ApplicationExitInfo
-import android.app.ForegroundServiceStartNotAllowedException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.annotation.StringRes
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -27,6 +33,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -58,32 +65,53 @@ internal data class ListenerStatus(
     val lastSuccess: Long,
     val running: Boolean = false,
     val receiptProblem: Boolean = false,
-)
+) {
+    fun stale(now: Long) = running && message == GatewayMessage.ONLINE && now - lastSuccess !in 0L until 90_000L
+}
 
 internal enum class StartTrigger { ACTIVITY, BOOT, UPGRADE, WATCHDOG, SYSTEM }
 
 class GatewayApp : Application() {
     internal val profiles by lazy { ProfileStore(this) }
+    internal val history by lazy { GatewayHistory(this) }
+    internal val forwarding by lazy { Forwarding(this) }
+    internal val receiptSignals = Channel<Unit>(Channel.CONFLATED)
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val metadata by lazy { getSharedPreferences("gateway_runtime", MODE_PRIVATE) }
-    private val bootCount by lazy { Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, -1) }
+    private val bootCount by lazy {
+        if (Build.VERSION.SDK_INT >= 30) Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, -1) else -1
+    }
     @Suppress("DEPRECATION")
     private val installedAt by lazy { packageManager.getPackageInfo(packageName, 0).lastUpdateTime }
     private val currentStatus by lazy {
         MutableStateFlow(ListenerStatus(GatewayMessage.IDLE, metadata.getLong("last_success", 0)))
     }
+    private var lastProgressLog = 0L
+    private var lastProgress = 0L
+    private var lastDeadline = 0L
     internal val status get() = currentStatus.asStateFlow()
     private val recoveryRequests = MutableStateFlow(0L)
     internal val recoverySignals = recoveryRequests.asStateFlow()
+
+    internal fun smsChanged(state: AttemptState) {
+        if (state != AttemptState.PENDING) history.sms(state)
+        receiptSignals.trySend(Unit)
+    }
+
+    internal fun refreshInbox() {
+        scope.launch(Dispatchers.IO) {
+            runCatching { forwarding.refresh(recover = true) }.onFailure { history.add(R.string.rx_store_error) }
+        }
+    }
 
     internal fun requestStart(trigger: StartTrigger): Boolean {
         honorUserStop()
         val plan = profiles.current
         if (!canListen(plan) || currentStatus.value.running) return false
         return try {
-            startForegroundService(Intent(this, SenderService::class.java).putExtra("trigger", trigger.name))
+            ContextCompat.startForegroundService(this, Intent(this, SenderService::class.java).putExtra("trigger", trigger.name))
             true
-        } catch (_: ForegroundServiceStartNotAllowedException) {
+        } catch (_: IllegalStateException) {
             updateStatus(GatewayMessage.BACKGROUND_BLOCKED)
             false
         } catch (_: SecurityException) {
@@ -92,34 +120,62 @@ class GatewayApp : Application() {
         }
     }
 
-    internal fun recoverListener(): Boolean {
+    internal fun recoverListener(force: Boolean = false): Boolean {
         val state = currentStatus.value
         val recentPoll = System.currentTimeMillis() - state.lastSuccess in 0L until 90_000L
-        if (state.running && state.message == GatewayMessage.ONLINE && recentPoll) return false
+        if (!force && state.running && state.message == GatewayMessage.ONLINE && recentPoll) return false
 
         val network = getSystemService(ConnectivityManager::class.java)
-        val connected = network.getNetworkCapabilities(network.activeNetwork)
+        val connected = network?.getNetworkCapabilities(network.activeNetwork)
             ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         if (!state.running) return requestStart(StartTrigger.WATCHDOG) && connected
         if (!connected || !canListen(profiles.current)) return false
 
+        if (state.message == GatewayMessage.RATE_LIMITED) return false
         recoveryRequests.value += 1
+        history.add(R.string.log_recovery, false)
         Log.i(LOG_TAG, "watchdog_reconnect")
         return true
     }
 
     internal fun canListen(plan: ProfileState): Boolean =
-        plan.hasBinding && when (plan.mode) {
-            ListenMode.SEND -> canSendSms()
-            ListenMode.CHECK -> true
-            ListenMode.PAUSED -> false
-        }
+        plan.hasBinding && plan.mode != ListenMode.PAUSED
 
     internal fun canSendSms(): Boolean =
-        checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+        granted(Manifest.permission.SEND_SMS)
+
+    internal fun poweredListening(): Boolean {
+        val plan = profiles.current
+        return plan.poweredPolling && plan.mode == ListenMode.SEND &&
+            runCatching { getSystemService(BatteryManager::class.java)?.isCharging == true }.getOrDefault(false)
+    }
+
+    // Some devices suspend even a foreground listener. A healthy poll moves this deadline forward.
+    // Android controls when the job runs. It is never requested on battery or during a manual pause.
+    internal fun watchScreenOff(force: Boolean = false) {
+        if (!profiles.current.recovery || !poweredListening() ||
+            getSystemService(PowerManager::class.java)?.isInteractive != false) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && lastDeadline > 0 && now - lastDeadline < 60_000L) return
+        lastDeadline = now
+        val request = OneTimeWorkRequestBuilder<RecoveryWorker>()
+            .addTag(DEADLINE)
+            .setConstraints(Constraints.Builder().setRequiresCharging(true).build())
+            .setInitialDelay(2, TimeUnit.MINUTES)
+            .build()
+        WorkManager.getInstance(this).enqueueUniqueWork(DEADLINE, ExistingWorkPolicy.REPLACE, request)
+    }
 
     internal fun scheduleRecovery() {
-        if (profiles.current.mode == ListenMode.PAUSED) return
+        val plan = profiles.current
+        if (!plan.recovery || !plan.poweredPolling || plan.mode != ListenMode.SEND) {
+            lastDeadline = 0
+            WorkManager.getInstance(this).cancelUniqueWork(DEADLINE)
+        }
+        if (!plan.recovery || (!canListen(plan) && !plan.receive.enabled)) {
+            WorkManager.getInstance(this).cancelUniqueWork(RECOVERY_WORK)
+            return
+        }
         WorkManager.getInstance(this).enqueueUniquePeriodicWork(
             RECOVERY_WORK, ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<RecoveryWorker>(15, TimeUnit.MINUTES).build(),
@@ -131,7 +187,7 @@ class GatewayApp : Application() {
         if (state.mode != ListenMode.PAUSED) return
         profiles.ifCurrent(state) {
             stopService(Intent(this, SenderService::class.java))
-            WorkManager.getInstance(this).cancelUniqueWork(RECOVERY_WORK)
+            scheduleRecovery()
         }
     }
 
@@ -143,6 +199,12 @@ class GatewayApp : Application() {
             putLong("last_start", System.currentTimeMillis())
         }
         updateStatus(GatewayMessage.CONNECTING, running = true)
+        history.add(when (trigger) {
+            StartTrigger.BOOT -> R.string.log_boot
+            StartTrigger.UPGRADE -> R.string.log_update
+            StartTrigger.WATCHDOG, StartTrigger.SYSTEM -> R.string.log_recovery
+            StartTrigger.ACTIVITY -> R.string.log_start
+        }, false)
         Log.i(LOG_TAG, "listener_started trigger=" + trigger.name + " mode=" + profiles.current.mode.name)
     }
 
@@ -152,10 +214,29 @@ class GatewayApp : Application() {
         success: Boolean = false,
     ) {
         val previous = currentStatus.value
+        val now = SystemClock.elapsedRealtime()
+        if (previous.running && running && lastProgress > 0 && now - lastProgress >= 90_000 &&
+            previous.message !in listOf(GatewayMessage.WAITING_NETWORK, GatewayMessage.RATE_LIMITED)) {
+            history.add(R.string.long_gap)
+            Log.w(LOG_TAG, "listener_gap_seconds=" + (now - lastProgress) / 1000)
+        }
+        lastProgress = now
         val time = if (success) System.currentTimeMillis() else previous.lastSuccess
-        if (success) metadata.edit { putLong("last_success", time) }
+        if (success) {
+            metadata.edit { putLong("last_success", time) }
+            if (now - lastProgressLog >= 60_000) {
+                lastProgressLog = now
+                Log.i(LOG_TAG, "telegram_poll_ok")
+            }
+        }
         currentStatus.value = previous.copy(message = message, lastSuccess = time, running = running)
-        if (previous.message != message) Log.i(LOG_TAG, "listener_state=" + message.name)
+        if (running && (success || !previous.running)) watchScreenOff()
+        if (previous.message != message) {
+            Log.i(LOG_TAG, "listener_state=" + message.name)
+            if (message != GatewayMessage.CONNECTING && message != GatewayMessage.IDLE) {
+                history.add(message.text, message != GatewayMessage.ONLINE)
+            }
+        }
     }
 
     internal fun clearLastPoll() {
@@ -167,13 +248,16 @@ class GatewayApp : Application() {
         val previous = currentStatus.value
         if (previous.receiptProblem == (reason != null)) return
         currentStatus.value = previous.copy(receiptProblem = reason != null)
-        if (reason != null) Log.w(LOG_TAG, "telegram_receipt_pending reason=" + reason)
+        if (reason != null) {
+            history.add(R.string.receipt_pending)
+            Log.w(LOG_TAG, "telegram_receipt_pending reason=" + reason)
+        }
     }
 
     internal fun honorUserStop() {
         val plan = profiles.current
         // Older Android versions also report a package replacement as REASON_USER_REQUESTED.
-        if (plan.mode == ListenMode.PAUSED || bootCount < 0 ||
+        if (Build.VERSION.SDK_INT < 30 || plan.mode == ListenMode.PAUSED || bootCount < 0 ||
             metadata.getInt("last_boot", -1) != bootCount ||
             metadata.getLong("last_install", -1) != installedAt) return
         val previousPid = metadata.getInt("last_pid", 0)
@@ -181,20 +265,31 @@ class GatewayApp : Application() {
         val started = metadata.getLong("last_start", 0)
         val exit = runCatching {
             getSystemService(ActivityManager::class.java)
-                .getHistoricalProcessExitReasons(packageName, previousPid, 1).firstOrNull()
+                ?.getHistoricalProcessExitReasons(packageName, previousPid, 1)?.firstOrNull()
         }.getOrNull()
+        if (exit != null && exit.timestamp >= started && exit.reason != ApplicationExitInfo.REASON_USER_REQUESTED) {
+            history.add(when (exit.reason) {
+                ApplicationExitInfo.REASON_LOW_MEMORY -> R.string.exit_memory
+                ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE,
+                ApplicationExitInfo.REASON_ANR -> R.string.exit_crash
+                else -> R.string.exit_other
+            })
+            metadata.edit { remove("last_pid") }
+        }
         if (exit?.reason == ApplicationExitInfo.REASON_USER_REQUESTED && exit.timestamp >= started) {
             if (profiles.holdAfterSystemStop(plan)) {
                 metadata.edit { remove("last_pid") }
                 stopListener()
+                refreshInbox()
                 updateStatus(GatewayMessage.SYSTEM_STOP)
             }
         }
     }
 
-    private companion object {
-        const val LOG_TAG = "CastoriceGateway"
-        const val RECOVERY_WORK = "gateway_listener_recovery"
+    internal companion object {
+        private const val LOG_TAG = "CastoriceGateway"
+        private const val RECOVERY_WORK = "gateway_listener_recovery"
+        const val DEADLINE = "gateway_screen_off_deadline"
     }
 }
 
@@ -203,6 +298,15 @@ internal val Context.gateway: GatewayApp get() = applicationContext as GatewayAp
 class RecoveryWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val app = applicationContext.gateway
+        if (!app.profiles.current.recovery) return Result.success()
+        withContext(Dispatchers.Main.immediate) { app.honorUserStop() }
+        if (GatewayApp.DEADLINE in tags) {
+            if (!app.poweredListening()) return Result.success()
+            Log.i("CastoriceGateway", "screen_off_check")
+        }
+        if (app.profiles.current.receive.enabled) withContext(Dispatchers.IO) {
+            runCatching { app.forwarding.refresh(recover = true) }.onFailure { app.history.add(R.string.rx_store_error) }
+        }
         val startedAt = System.currentTimeMillis()
         if (withContext(Dispatchers.Main.immediate) { app.recoverListener() }) {
             // JobScheduler keeps the CPU awake for this bounded recovery attempt.
@@ -220,7 +324,9 @@ class BootReceiver : BroadcastReceiver() {
             else -> return
         }
         context.gateway.apply {
+            if (!profiles.current.recovery) return
             requestStart(trigger)
+            if (profiles.current.receive.enabled) refreshInbox()
             scheduleRecovery()
         }
     }

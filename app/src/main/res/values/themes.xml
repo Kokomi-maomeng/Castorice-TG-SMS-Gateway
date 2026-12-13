@@ -2,6 +2,5 @@
 <resources>
     <style name="Theme.CastoriceGateway" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#F5FBF7</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher</item>
     </style>
 </resources>
