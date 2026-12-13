@@ -1,8 +1,5 @@
 # Private project history and local deployment files
 /project-history/
-/local.properties
-/signing.properties
-/keystore.properties
 /release-local/
 **/local-signing/
 **/.env

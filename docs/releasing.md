@@ -14,6 +14,7 @@
 - 检查源码、资源、示例、文档、更新说明和 APK。APK 检查包含解压后的 DEX、资源和打包元数据，以及签名证书公开字段。扫描 API 密钥、Bot 令牌、私钥、密码、个人邮箱、真实号码、账户标识和机器路径，并人工核对匹配项。
 - 复核日志、通知、异常提示、备份规则和队列，确保示例、测试与预览使用合成数据。确认正式包不带调试标志和私有部署配置，版本控制元数据中的提交与标签一致，工程路径使用占位符。核对未签名包和已签名包内的应用文件，确认签名证书与上版相同。
 - 核对 GitHub 仓库资料及可能随公开而可见的 Issue、PR、讨论、Wiki、Actions 日志与制品、部署和历史 Release。私有部署 APK、回退测试包、设备记录和审计细节存放在本地 Git 忽略目录。
+- 复核 README、问题模板、私密报告入口和最新下载链接。公开截图只用模拟数据，逐张检查画面、文件名与图片元数据。复核 GitHub 密钥扫描、推送保护和依赖告警状态。
 - 若发现凭据泄露，先保护或轮换该凭据，再修复对应的历史或制品，重新检查后才公开。同样的规则适用于源码压缩包、Release 说明和 GitHub 上传的附件。
 
 ## 上传与复核
@@ -21,6 +22,7 @@
 1. 再次比对远端分支和标签，只按完整引用名推送已经审查的分支与版本标签，避免推送本地快照和其他引用。用 `gh release create --draft --verify-tag --notes-file` 起草 Release，明确传入本次审核通过的两个资产文件。
 2. 核对草稿指向的标签和提交、更新说明、附件文件名及 SHA‑256。初次公开时，在这一步完成后再变更仓库可见性并发布草稿。 [GitHub 可见性设置](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility) · [GitHub CLI Release](https://cli.github.com/manual/gh_release_create)
 3. 发布后在未登录状态检查版本页、Latest 指向及两个下载链接。重新下载 APK 和校验文件，比对 SHA‑256、签名和本机文件。解开 GitHub 自动生成的源码包，核对路径和内容与已审标签一致。
+4. 检查 README 的正式版链接、签名指纹、支持的 Android 版本和升级说明。后续仅合入开发分支的变更需与已发布版本分开说明，不移动已发布的标签。
 
 ## 每次发布的本地记录
 

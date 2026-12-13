@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 私密报告安全问题
+    url: https://github.com/Kokomi-maomeng/Castorice-TG-SMS-Gateway/security/advisories/new
+    about: 涉及非预期发信、敏感消息泄露或权限问题，请使用私密报告。
+  - name: 使用教程和常见问题
+    url: https://github.com/Kokomi-maomeng/Castorice-TG-SMS-Gateway#readme
+    about: 先检查机器人绑定、选卡和后台权限。
