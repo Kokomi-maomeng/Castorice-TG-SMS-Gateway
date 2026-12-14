@@ -49,38 +49,71 @@ internal fun Context.commandHelp(quick: Boolean, status: Boolean): String = buil
     if (status) add(getString(R.string.reply_status_hint))
 }.joinToString("\n")
 
+internal fun ListenerStatus.connectionLabel(armedAt: Long, now: Long): Int = when {
+    message != GatewayMessage.ONLINE -> message.text
+    !running || lastSuccess < armedAt -> R.string.status_connecting
+    stale(now) -> R.string.poll_stale
+    else -> R.string.gateway_online
+}
+
+private fun DeviceState.receiveLabel(rx: ReceivePlan): Int = when {
+    !rx.enabled -> R.string.disabled
+    !receive -> R.string.permission_denied
+    rx.paused -> R.string.rx_held
+    !canUse(rx.sim, true) -> R.string.status_invalid_sim
+    else -> R.string.enabled
+}
+
+private fun DeviceState.sendLabel(sim: Int): Int = when {
+    !send -> R.string.permission_denied
+    !canUse(sim, false) -> R.string.status_invalid_sim
+    else -> R.string.enabled
+}
+
+// Basic health is always shown below the template. It never needs a queue read or a second API call.
+internal fun Context.helpWithStatus(
+    plan: ProfileState, listener: ListenerStatus, device: DeviceState, now: Long,
+): String = buildString {
+    append(commandHelp(plan.quickCommand, plan.remoteStatus))
+    append("\n\n")
+    append(getString(listener.connectionLabel(plan.armedAt, now)))
+    append('\n')
+    append(getString(R.string.compact_channels,
+        getString(device.receiveLabel(plan.receive)), getString(device.sendLabel(plan.subscriptionId))))
+}
+
 internal fun GatewayApp.replyText(plan: ProfileState, receipt: Journal.Receipt, now: Long): String? {
     val strings = plan.replyLanguage.context(this)
     val label = strings.getString(receipt.state.label)
-    if (receipt.state == AttemptState.FORMAT_ERROR) return strings.commandHelp(plan.quickCommand, plan.remoteStatus)
-    if (receipt.state != AttemptState.STATUS && receipt.state != AttemptState.RECOVERED) {
+    val recovery = receipt.state == AttemptState.RECOVERED
+    val hint = receipt.state == AttemptState.FORMAT_ERROR
+    if (!hint && !recovery && receipt.state != AttemptState.STATUS) {
         return Template.RECEIPT.render(plan.receipt, label, at = receipt.created)
     }
 
+    // Discard old informational replies across pause/re-arm, but never drop late SMS results.
     if (plan.mode != ListenMode.SEND || receipt.created < plan.armedAt) return null
-    val recovery = receipt.state == AttemptState.RECOVERED
-    if (recovery && !plan.recoveryNotice) return null
-    if (!recovery && (!plan.remoteStatus || now - receipt.created !in 0L..600_000L)) return null
+    if (!recovery && now - receipt.created !in 0L..600_000L) return null
+    val listener = status.value
+    if (hint) return strings.helpWithStatus(plan, listener, DeviceState.read(this), now)
+    val allowed = if (recovery) plan.recoveryNotice else plan.remoteStatus
+    if (!allowed) return null
+
     val heading = if (recovery) label + "\n" +
         strings.getString(R.string.monitor_gap, (receipt.created + receipt.messageId) / 60_000) else label
-    forwarding.refresh()
-    val rx = forwarding.status.value
     val device = DeviceState.read(this)
-    val incoming = when {
-        !plan.receive.enabled -> R.string.disabled
-        !device.receive -> R.string.permission_denied
-        plan.receive.paused -> R.string.rx_held
-        !device.canUse(plan.receive.sim, true) -> R.string.status_invalid_sim
-        else -> rx.error ?: R.string.enabled
-    }
-    val outgoing = when {
-        !device.send -> R.string.permission_denied
-        !device.canUse(plan.subscriptionId, false) -> R.string.status_invalid_sim
-        else -> status.value.message.text
-    }
-    val last = status.value.lastSuccess.takeIf { it > 0 }?.let(::formatTime) ?: "—"
-    return strings.getString(R.string.monitor_summary, heading, strings.getString(incoming),
-        strings.getString(outgoing), rx.queued, last, strings.getString(powerLabel()))
+    // A separately bound inbox may belong to someone else. Keep its activity private.
+    val sharedOwner = plan.receive.binding?.owner == plan.binding?.owner
+    val rx = if (sharedOwner) {
+        runCatching { forwarding.refresh(); forwarding.status.value }.getOrNull()
+    } else null
+    val incoming = device.receiveLabel(plan.receive)
+    val last = listener.lastSuccess.takeIf { it >= plan.armedAt }?.let(::formatTime) ?: "—"
+    return strings.getString(R.string.monitor_summary,
+        heading + "\n" + strings.getString(listener.connectionLabel(plan.armedAt, now)),
+        strings.getString(if (incoming == R.string.enabled) rx?.error ?: incoming else incoming),
+        strings.getString(device.sendLabel(plan.subscriptionId)), rx?.queued?.toString() ?: "—", last,
+        strings.getString(powerLabel()))
 }
 
 internal data class Pulse(val last: Long = 0, val failed: Boolean = false)

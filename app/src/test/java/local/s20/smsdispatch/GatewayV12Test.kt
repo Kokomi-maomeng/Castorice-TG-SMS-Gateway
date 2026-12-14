@@ -176,6 +176,8 @@ class GatewayV12Test {
         assertNull(parse("hello") { put("date", 300) })
         assertNull(parse("hello") { put("date", 200) })
         assertNull(parse("hello") { put("edit_date", 1000) })
+        assertNull(parse("hello") { put("business_connection_id", "example") })
+        assertNull(parse("hello") { put("via_bot", JSONObject()) })
         assertNull(parse("hello") { put("forward_origin", JSONObject()) })
         assertNull(parse("hello") { getJSONObject("from").put("is_bot", true) })
         assertNull(parse("/status") { getJSONObject("chat").put("type", "group") })
@@ -188,6 +190,42 @@ class GatewayV12Test {
         assertFalse(en.commandHelp(false, false).contains("/sms"))
         assertFalse(en.commandHelp(false, false).contains("/status"))
         assertTrue(en.commandHelp(false, false).contains("【正文】\n"))
+    }
+
+    @Test
+    fun templateAlwaysPrecedesMinimalLiveStatusWithoutEnablingRemoteQueries() {
+        val profile = ProfileStore(app).current.copy(binding = binding, hasBinding = true, armedAt = now - 1_000,
+            subscriptionId = 42, receive = plan, replyLanguage = ReplyLanguage.CHINESE)
+        val device = DeviceState(true, true, true, false, true, true, 42, null)
+        val online = ListenerStatus(GatewayMessage.ONLINE, now, running = true)
+        val zh = ReplyLanguage.CHINESE.context(app)
+        val en = ReplyLanguage.ENGLISH.context(app)
+        assertFalse(profile.remoteStatus)
+        val text = zh.helpWithStatus(profile, online, device, now)
+        assertTrue(text.startsWith(zh.commandHelp(false, false) + "\n\n"))
+        assertTrue(text.endsWith("网关已连接 Telegram\n收信 已开启 · 发信 已开启"))
+        assertFalse(text.contains("/status") || text.contains("/sms") || text.contains(owner.toString()))
+        assertFalse(text.contains(binding.username) || text.contains("SIM") || text.contains("待转发"))
+        val other = en.helpWithStatus(profile.copy(quickCommand = true), online, device, now)
+        assertTrue(other.indexOf("/sms") in 1 until other.indexOf("Gateway connected to Telegram"))
+        assertFalse(other.contains("/status"))
+        val receipt = Journal.Receipt(1, 22, AttemptState.FORMAT_ERROR, now)
+        assertTrue(checkNotNull(app.replyText(profile, receipt, now)).contains("【/正文】\n\n"))
+        assertNull(app.replyText(profile.copy(armedAt = now + 1), receipt, now))
+        assertNull(app.replyText(profile, receipt, now + 600_001))
+        assertNull(app.replyText(profile.copy(armedAt = 0), receipt, now))
+        assertNotNull(app.replyText(profile, receipt.copy(state = AttemptState.SUBMITTED), now + 600_001))
+    }
+
+    @Test
+    fun helpDoesNotReportSuccessForStaleOrInterruptedPolling() {
+        val status = ListenerStatus(GatewayMessage.ONLINE, now, running = true)
+        assertEquals(R.string.gateway_online, status.connectionLabel(1, now + 89_999))
+        assertEquals(R.string.poll_stale, status.connectionLabel(1, now + 90_000))
+        assertEquals(R.string.status_connecting, status.connectionLabel(now + 1, now + 10))
+        assertEquals(R.string.status_connecting, status.copy(running = false).connectionLabel(1, now))
+        assertEquals(R.string.status_timeout,
+            status.copy(message = GatewayMessage.REQUEST_TIMEOUT).connectionLabel(1, now))
     }
 
     @Test

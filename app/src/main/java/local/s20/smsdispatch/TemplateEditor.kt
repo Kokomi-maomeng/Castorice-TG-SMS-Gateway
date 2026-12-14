@@ -52,7 +52,6 @@ internal fun TemplatePanel(screen: Screen, type: Template, stored: String, edita
             }
         }
         Preview(type, stored, screen.plan.replyLanguage)
-        if (type == Template.OUTGOING && !editable) Caption(str(R.string.pause_before_edit))
     }
 }
 

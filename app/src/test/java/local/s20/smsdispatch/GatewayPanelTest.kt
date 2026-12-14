@@ -59,6 +59,7 @@ class GatewayPanelTest {
         show(Page.INBOX)
         ui.onNodeWithTag("queue_open").performScrollTo().performClick()
         text(R.string.queue_empty).assertExists()
+        text(R.string.reconnect).assertDoesNotExist()
         text(android.R.string.ok).performClick()
         ui.onNodeWithTag("queue_pause").performScrollTo().assertIsDisplayed()
         text(R.string.sensitive_switch).performScrollTo().performClick()
@@ -67,6 +68,8 @@ class GatewayPanelTest {
         ui.onNodeWithTag("limits_true").performScrollTo().performClick()
         text(R.string.rx_list).performScrollTo().performClick()
         text(R.string.save).assertIsNotEnabled()
+        ui.onNodeWithTag("numbers").performTextInput("Sender，Example")
+        text(R.string.save).assertIsEnabled()
         text(R.string.budget_fen).performScrollTo().assertIsDisplayed()
     }
 
@@ -85,7 +88,9 @@ class GatewayPanelTest {
     fun offlineMonitorNeedsAnExplicitHttpsEndpoint() {
         show(Page.SETTINGS)
         text(R.string.monitor_status).performScrollTo().assertIsDisplayed()
+        text(R.string.heartbeat_details).assertDoesNotExist()
         text(R.string.heartbeat_add).performScrollTo().performClick()
+        text(R.string.heartbeat_details).assertExists()
         text(R.string.save).assertIsNotEnabled()
         ui.onNode(hasSetTextAction()).performTextInput("https://example.invalid/test")
         text(R.string.save).assertIsEnabled()

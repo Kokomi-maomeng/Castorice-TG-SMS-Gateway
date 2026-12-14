@@ -64,6 +64,26 @@ class GatewayV12DeviceTest {
     }
 
     @Test
+    fun malformedInputAlwaysGetsPrivateTemplateThenConnectionStatus() {
+        val app = context.gateway
+        val plan = app.profiles.current.copy(
+            binding = Binding(bot, owner, "example"), hasBinding = true, armedAt = now - 1_000,
+            subscriptionId = 42, replyLanguage = ReplyLanguage.CHINESE, remoteStatus = false,
+        )
+        val help = Journal.Receipt(1L, 13L, AttemptState.FORMAT_ERROR, now)
+        val previous = app.status.value
+        try {
+            app.updateStatus(GatewayMessage.ONLINE, running = true, success = true)
+            val reply = checkNotNull(app.replyText(plan, help, System.currentTimeMillis()))
+            assertTrue(reply.contains("【/正文】\n\n网关已连接 Telegram\n收信"))
+            assertFalse(reply.contains("/status") || reply.contains(owner.toString()) || reply.contains("example"))
+            assertNull(app.replyText(plan, help.copy(state = AttemptState.STATUS), now))
+        } finally {
+            app.updateStatus(previous.message, running = previous.running)
+        }
+    }
+
+    @Test
     fun attachedAllowanceSurvivesReopenAndNoNonCommandEntersTelephony() {
         val tag = UUID.randomUUID()
         val db = "attempts-$tag.db"

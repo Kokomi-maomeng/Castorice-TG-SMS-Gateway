@@ -78,7 +78,7 @@ internal fun HistoryPage(screen: Screen, modifier: Modifier) {
                             Text(date, Modifier.padding(start = 10.dp, top = 10.dp, bottom = 8.dp),
                                 style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        itemsIndexed(entries, key = { _, item -> "${item.at}-${item.kind}-${item.message}" }) { index, item ->
+                        itemsIndexed(entries, key = { index, item -> "${item.at}-${entries.size - index}" }) { index, item ->
                             val first = index == 0
                             val last = index == entries.lastIndex
                             val top = if (first) 20.dp else 5.dp

@@ -50,6 +50,12 @@ internal class PendingPermission(private val saved: SavedStateHandle) {
 class GatewayViewModel(application: Application, saved: SavedStateHandle) : AndroidViewModel(application) {
     private val app = application.gateway
     private val permission = PendingPermission(saved)
+    // Unsaved allowlists survive rotation but never enter a Bundle or a disk-backed saved state.
+    private val drafts = mutableMapOf<Boolean, String>()
+    internal fun numberDraft(incoming: Boolean, rules: TrafficRules) =
+        drafts[incoming] ?: rules.numbers.joinToString("\n")
+    internal fun setNumberDraft(incoming: Boolean, value: String) { drafts[incoming] = value }
+    internal fun clearNumberDraft(incoming: Boolean) { drafts.remove(incoming) }
     private val store = app.profiles
     private val currentOperation = MutableStateFlow(ScreenOperation())
     private val hardware = MutableStateFlow(DeviceState.read(app))

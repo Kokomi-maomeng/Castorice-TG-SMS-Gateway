@@ -34,6 +34,15 @@ class ProtectionRulesTest {
     }
 
     @Test
+    fun pastedListsSupportCommonSeparatorsAndDeduplicateOnlyExactEntries() {
+        val number = "13" + "0".repeat(9)
+        val pasted = " +86$number，$number, Sender 1\r\nsender 1、10000 "
+        assertEquals(setOf(number, "SENDER 1", "10000"), parseAllowlist(pasted))
+        assertFalse(TrafficRules(true, parseAllowlist(pasted)).valid(false))
+        assertFalse(TrafficRules(true, parseAllowlist(" ,，\n ")).valid(true))
+    }
+
+    @Test
     fun countAndMoneyBoundsAreInclusiveAndZeroMeansUnlimited() {
         val rules = TrafficRules(daily = 9, perSim = 4, priceFen = 12, budgetFen = 60)
         assertTrue(rules.valid(false))

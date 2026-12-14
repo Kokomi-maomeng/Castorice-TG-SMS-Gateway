@@ -296,7 +296,15 @@ class SenderService : Service() {
                 if (journal.expirePending(System.currentTimeMillis() - 90_000) > 0) {
                     app.history.sms(AttemptState.UNKNOWN)
                 }
-                val retry = sendReceipts(bot, profile, journal, plan)
+                val retry = try {
+                    sendReceipts(bot, profile, journal, plan)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: RuntimeException) {
+                    // A failed local read for one receipt must not stop the command listener.
+                    reportReceiptProblem(plan, "LOCAL")
+                    30_000L
+                }
                 if (retry > 0) delay(retry)
                 else withTimeoutOrNull(journal.nextCheckDelay(profile.owner)) { app.receiptSignals.receive() }
             }
@@ -319,7 +327,7 @@ class SenderService : Service() {
                     else bot.receipt(profile.owner, receipt.messageId, text)
                 }
                 journal.markReported(receipt)
-                Log.i("CastoriceGateway", "telegram_receipt=" + receipt.state.name)
+                if (text != null) Log.i("CastoriceGateway", "telegram_receipt=" + receipt.state.name)
                 reportReceiptProblem(plan, null)
             }
             return 1_000

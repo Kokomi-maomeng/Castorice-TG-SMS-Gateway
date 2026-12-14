@@ -17,14 +17,14 @@ private val commandFormat = Regex(
 private val quickFormat = Regex("""/sms (?:\+86)?(1[3-9][0-9]{9}) ([\s\S]+)""")
 private val disallowedMessageFields = listOf(
     "forward_origin", "forward_date", "forward_from", "forward_from_chat", "forward_from_message_id",
-    "forward_sender_name", "sender_chat", "via_bot", "edit_date",
+    "forward_sender_name", "sender_chat", "via_bot", "edit_date", "business_connection_id", "sender_business_bot",
 )
 
 internal fun JSONObject.isOwnerMessage(owner: Long): Boolean {
     if (disallowedMessageFields.any(::has) || optBoolean("is_automatic_forward")) return false
     val sender = optJSONObject("from") ?: return false
     val chat = optJSONObject("chat") ?: return false
-    return !sender.optBoolean("is_bot") && chat.optString("type") == "private" &&
+    return ProfileStore.validUserId(owner) && !sender.optBoolean("is_bot") && chat.optString("type") == "private" &&
         sender.integer("id") == owner && chat.integer("id") == owner
 }
 

@@ -39,6 +39,9 @@ internal fun canonicalNumber(input: String): String {
     return if (value.matches(Regex("""\+861[3-9]\d{9}"""))) value.drop(3) else value
 }
 
+internal fun parseAllowlist(input: String): Set<String> =
+    input.split('\n', '\r', ',', '，', '、').map(::canonicalNumber).filter(String::isNotEmpty).toSet()
+
 internal data class TrafficRules(
     val listedOnly: Boolean = false,
     val numbers: Set<String> = emptySet(),

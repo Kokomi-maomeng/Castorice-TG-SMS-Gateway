@@ -40,7 +40,7 @@ internal fun ChannelPage(screen: Screen, incoming: Boolean) {
     }
     val selection = if (enabled) storedId else selected
     val validSim = device.canUse(selection, incoming)
-    var confirm by rememberSaveable { mutableStateOf(false) }
+    var confirm by rememberSaveable(plan.generation, selection) { mutableStateOf(false) }
     val granted = if (incoming) device.receive else device.send
     val label = if (selection == ANY_SIM && incoming) str(R.string.all_sims)
         else if (usableSim(selection)) device.simLabel(selection) else str(R.string.select_card)
@@ -77,8 +77,8 @@ internal fun ChannelPage(screen: Screen, incoming: Boolean) {
             val state by model.forwarding.collectAsStateWithLifecycle()
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 HorizontalDivider()
-                Caption(if (state.lastForward > 0) str(R.string.last_forward, formatTime(state.lastForward))
-                    else str(R.string.waiting_sms))
+                if (state.lastForward > 0) Caption(str(R.string.last_forward, formatTime(state.lastForward)))
+                else if (state.queued == 0 && !rx.paused) Caption(str(R.string.waiting_sms))
                 state.error?.let { Caption(str(it), error = true) }
                 QueueControls(screen, state)
             }
@@ -89,12 +89,9 @@ internal fun ChannelPage(screen: Screen, incoming: Boolean) {
             }
         }
     }
-    ProtectionPanel(screen, incoming, selection)
-    if (incoming) BindingPanel(screen, incoming = true)
-    Panel(str(R.string.sim_selection)) {
-        if (enabled) {
-            Tile(Symbols.sim, label, str(R.string.pause_edit))
-        } else {
+    if (!enabled && !checking) {
+        if (incoming) BindingPanel(screen, incoming = true)
+        Panel(str(R.string.sim_selection)) {
             if (incoming) Choice(str(R.string.all_sims), selection == ANY_SIM, editable) { selected = ANY_SIM }
             val cards = device.sims
             if (!cards.isNullOrEmpty()) {
@@ -106,23 +103,25 @@ internal fun ChannelPage(screen: Screen, incoming: Boolean) {
                 Choice(str(R.string.default_card, device.simLabel(device.defaultId)), selection == device.defaultId,
                     editable) { selected = device.defaultId }
             }
-            HorizontalDivider()
-            Caption(str(if (incoming) R.string.rx_sim_hint else R.string.tx_sim_hint))
+            if (incoming && selection != ANY_SIM) Caption(str(R.string.rx_sim_hint))
+            if (!incoming && (cards?.size ?: 0) > 1) Caption(str(R.string.tx_sim_hint))
             if (!device.phone) {
-                Caption(str(R.string.phone_reason))
                 TextButton({ screen.actions.readCards() }) { Text(str(R.string.show_cards)) }
             } else TextButton(model::refreshDevice) { Text(str(R.string.refresh_cards)) }
         }
     }
+    ProtectionPanel(screen, incoming, selection)
     if (incoming) {
+        if (enabled) BindingPanel(screen, incoming = true)
         TemplatePanel(screen, Template.INCOMING, rx.template, screen.ready)
-        Tile(Icons.Outlined.Lock, str(R.string.privacy), str(R.string.privacy_explanation))
     } else {
         Panel(str(R.string.command)) {
             Caption(str(R.string.command_note))
-            Caption(str(R.string.reply_help))
             CommandSample(false)
             SwitchLine(str(R.string.quick_command), plan.quickCommand, editable, model::quick)
+            if (enabled || checking) {
+                Caption(str(if (checking) R.string.stop_check_before_edit else R.string.pause_before_edit))
+            }
             AnimatedVisibility(plan.quickCommand) { CommandSample(true) }
         }
         TemplatePanel(screen, Template.OUTGOING, plan.outgoing, editable)
@@ -132,7 +131,6 @@ internal fun ChannelPage(screen: Screen, incoming: Boolean) {
             }
         }
         TemplatePanel(screen, Template.RECEIPT, plan.receipt, screen.ready)
-        Tile(Icons.Outlined.Phone, str(R.string.phone_confirm), str(R.string.result_help))
     }
     if (confirm && incoming && enabled) {
         StopInbox(screen) { confirm = false }
@@ -199,7 +197,7 @@ internal fun BindingPanel(screen: Screen, incoming: Boolean) {
     Panel(str(if (incoming) R.string.receive_bot else R.string.main_bot)) {
         Tile(Symbols.bot, binding?.label ?: str(R.string.unbound),
             binding?.let { str(R.string.bound_owner, it.privateId) } ?: str(R.string.binding_description))
-        if (incoming) Caption(str(if (custom) R.string.in_custom else R.string.in_shared))
+        if (incoming && binding != null) Caption(str(if (custom) R.string.in_custom else R.string.in_shared))
         if (editable) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val label = str(when {

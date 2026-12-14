@@ -19,8 +19,7 @@ import kotlinx.coroutines.delay
 internal fun QueueControls(screen: Screen, state: ForwardStatus) {
     val rx = screen.plan.receive
     var open by rememberSaveable(rx.session) { mutableStateOf(false) }
-    if (rx.paused) Caption(str(R.string.rx_held))
-    Caption(str(R.string.queue_policy))
+    if (rx.paused) Caption(str(R.string.queue_policy))
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilledTonalButton({ open = true }, Modifier.testTag("queue_open")) {
             Text(str(R.string.queue_open, state.queued))
@@ -80,7 +79,7 @@ private fun QueueDialog(screen: Screen, state: ForwardStatus, close: () -> Unit)
                 }
             }
         }, dismissButton = {
-            TextButton(screen.model::reconnect, enabled = screen.ready && !rx.paused && !limited) {
+            if (state.queued > 0 && !rx.paused) TextButton(screen.model::reconnect, enabled = screen.ready && !limited) {
                 Text(str(R.string.reconnect))
             }
         }, confirmButton = { TextButton(close) { Text(str(android.R.string.ok)) } })
@@ -90,7 +89,14 @@ private fun QueueDialog(screen: Screen, state: ForwardStatus, close: () -> Unit)
         return
     }
     var discard by rememberSaveable(item.id) { mutableStateOf(false) }
+    var retry by rememberSaveable(item.id, item.part) { mutableStateOf(false) }
     val available = screen.ready && item.issue != QueueIssue.SENDING
+    val canRetry = available && !limited && !rx.paused
+    fun retrySelected() {
+        if (!canRetry) return
+        screen.model.queueAction(rx.session, item, false)
+        selected = -1
+    }
     AlertDialog(onDismissRequest = { selected = -1 },
         title = { Text(str(R.string.queue_title) + " · " + sim(item)) },
         text = {
@@ -106,14 +112,15 @@ private fun QueueDialog(screen: Screen, state: ForwardStatus, close: () -> Unit)
             }
         }, confirmButton = {
             Button({
-                screen.model.queueAction(rx.session, item, false)
-                selected = -1
-            }, enabled = available && !limited && !rx.paused) { Text(str(R.string.queue_retry)) }
+                if (item.issue == QueueIssue.UNKNOWN) retry = true else retrySelected()
+            }, enabled = canRetry) { Text(str(R.string.queue_retry)) }
         }, dismissButton = { TextButton({ selected = -1 }) { Text(str(android.R.string.cancel)) } })
     if (discard) Confirm(str(R.string.queue_discard), str(R.string.queue_discard_confirm), { discard = false }) {
         screen.model.queueAction(rx.session, item, true)
         selected = -1
     }
+    if (retry && canRetry) Confirm(str(R.string.queue_retry_warning), str(R.string.rx_uncertain),
+        { retry = false }, ::retrySelected)
 }
 
 @Composable
@@ -122,8 +129,8 @@ internal fun StopInbox(screen: Screen, dismiss: () -> Unit) {
     AlertDialog(onDismissRequest = dismiss, title = { Text(str(R.string.stop_receive)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Caption(str(R.string.queue_close, state.queued))
-                if (!screen.plan.receive.paused) {
+                Caption(if (state.queued == 0) str(R.string.queue_close_empty) else str(R.string.queue_close, state.queued))
+                if (state.queued > 0 && !screen.plan.receive.paused) {
                     FilledTonalButton({ dismiss(); screen.model.pauseForwarding(true) }) {
                         Text(str(R.string.queue_pause))
                     }
@@ -132,7 +139,8 @@ internal fun StopInbox(screen: Screen, dismiss: () -> Unit) {
             }
         }, confirmButton = {
             TextButton({ dismiss(); screen.model.stopReceiving() }) {
-                Text(str(R.string.queue_closed), color = MaterialTheme.colorScheme.error)
+                Text(str(if (state.queued > 0) R.string.queue_closed else R.string.stop_receive),
+                    color = MaterialTheme.colorScheme.error)
             }
         }, dismissButton = { TextButton(dismiss) { Text(str(android.R.string.cancel)) } })
 }

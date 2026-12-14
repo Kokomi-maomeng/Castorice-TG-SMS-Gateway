@@ -17,7 +17,7 @@ android {
         }
         minSdk = 23
         targetSdk = 36
-        versionCode = 7
+        versionCode = 9
         versionName = "1.2"
         // Only a private upgrade of an already active receive session can retain its previous policy.
         val keepExisting = legacy && providers.gradleProperty("retainActiveForwarding").orNull == "true"

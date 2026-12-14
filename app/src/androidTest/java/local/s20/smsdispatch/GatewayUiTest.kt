@@ -156,6 +156,8 @@ class GatewayUiTest {
 
     private fun snapshot(name: String) {
         if (InstrumentationRegistry.getArguments().getString("gallery") != "true") return
+        // Wait for the drawer ripple and scroll effects to settle in documentation screenshots.
+        android.os.SystemClock.sleep(450) // Platform ripples use real time, outside the Compose test clock.
         rule.waitForIdle()
         rule.runOnIdle {
             val root = rule.activity.window.decorView

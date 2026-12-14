@@ -29,11 +29,7 @@ internal fun SettingsPage(screen: Screen) {
     MonitoringPanel(screen)
     Panel(str(R.string.background)) {
         SwitchLine(str(R.string.recovery), plan.recovery, screen.ready, model::recovery)
-        Caption(str(R.string.recovery_tip))
-        HorizontalDivider()
         SwitchLine(str(R.string.powered_poll), plan.poweredPolling, screen.ready, model::poweredPolling)
-        Caption(str(R.string.powered_tip))
-        AnimatedVisibility(plan.recovery && plan.poweredPolling) { Caption(str(R.string.deadline_tip)) }
         HorizontalDivider()
         Tile(Icons.Outlined.Notifications, str(R.string.notifications),
             str(if (device.notifications) R.string.allowed else R.string.disabled),
@@ -45,7 +41,7 @@ internal fun SettingsPage(screen: Screen) {
                 else -> R.string.optimized
             }), warning = device.restricted,
             click = { if (device.restricted) screen.actions.openSettings() else screen.actions.battery() })
-        Caption(str(R.string.vendor_tip, Build.MANUFACTURER))
+        if (device.restricted || !device.unrestricted) Caption(str(R.string.vendor_tip, Build.MANUFACTURER))
     }
     Panel(str(R.string.access)) {
         val permissions = listOf(R.string.inbox to device.receive, R.string.send to device.send,
@@ -60,7 +56,7 @@ internal fun SettingsPage(screen: Screen) {
                     style = MaterialTheme.typography.labelLarge)
             }
         }
-        Caption(str(R.string.permission_reason))
+        if (!device.phone) Caption(str(R.string.permission_reason))
         TextButton(screen.actions::openSettings) { Text(str(R.string.permissions)) }
     }
     Panel(str(R.string.support)) {
@@ -108,6 +104,7 @@ private fun ThemeSelector(screen: Screen) {
 
 @Composable
 internal fun HelpPage(screen: Screen) {
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     Panel {
         Tile(Symbols.book, str(R.string.guide_start), str(R.string.guide_intro))
     }
@@ -119,15 +116,25 @@ internal fun HelpPage(screen: Screen) {
     }
     Panel(str(R.string.guide_channel)) {
         Tile(Symbols.inbox, str(R.string.guide_receive), str(R.string.guide_receive_text))
-        Caption(str(R.string.privacy_guide))
-        Caption(str(R.string.privacy_explanation))
         FilledTonalButton({ screen.navigate(Page.INBOX) }) { Text(str(R.string.to_inbox)) }
         HorizontalDivider()
         Tile(Symbols.send, str(R.string.guide_send), str(R.string.guide_send_text), accent = true)
         CommandSample(false)
         Caption(str(R.string.reply_help))
-        Caption(str(R.string.result_help))
         FilledTonalButton({ screen.navigate(Page.SEND) }) { Text(str(R.string.to_send)) }
+        TextButton({ expanded = !expanded }, Modifier.fillMaxWidth()) {
+            Text(str(if (expanded) R.string.less_help else R.string.more_help))
+        }
+        AnimatedVisibility(expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Tile(Icons.Outlined.Lock, str(R.string.privacy), str(R.string.privacy_explanation))
+                Caption(str(R.string.sensitive_tip))
+                Caption(str(R.string.privacy_guide))
+                Tile(Symbols.sim, str(R.string.sim_selection), str(R.string.phone_reason))
+                Caption(str(R.string.channel_locked))
+                Tile(Icons.Outlined.Phone, str(R.string.phone_confirm), str(R.string.result_help))
+            }
+        }
     }
     Panel(str(R.string.guide_keep)) {
         Tile(Symbols.pulse, str(R.string.monitor), str(R.string.monitor_help))
