@@ -139,7 +139,6 @@
     <string name="phone_confirm">手机可能需要确认</string>
     <string name="result_help">第一次发信请留意网关手机。若 TG 提示等待，解锁并检查系统弹窗。成功表示系统确认提交，不能证明对方已收到。结果不明时先核对已发短信，避免重复扣费。</string>
     <string name="confirm_target">%1$s · 私聊 %2$s\n%3$s</string>
-    <string name="stop_warning">将停止接收并清除待转发队列。已经提交给 Telegram 的请求无法撤回。</string>
     <string name="rx_consent">允许接收短信后，新短信会按模板发往以上 Telegram 私聊，可能包含敏感信息。断网时在本机加密排队，超过 24 小时不再转发。机器人私聊没有端到端加密。若仍在用 Automate，请避免双重转发。</string>
     <string name="in_template">收信消息模板</string>
     <string name="out_template">短信正文模板</string>

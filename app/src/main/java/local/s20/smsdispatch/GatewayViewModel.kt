@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -24,8 +25,31 @@ internal class BindingCode(private val issuedAt: Long = SystemClock.elapsedRealt
 internal data class Feedback(@get:StringRes val message: Int, val error: Boolean = false, val count: Int? = null)
 internal data class ScreenOperation(val busy: Boolean = false, val feedback: Feedback? = null)
 
-class GatewayViewModel(application: Application) : AndroidViewModel(application) {
+internal class PendingPermission(private val saved: SavedStateHandle) {
+    fun begin(incoming: Boolean, sim: Int, plan: ProfileState): Boolean {
+        if (saved.contains(KEY) || !canEnable(incoming, plan)) return false
+        // The persisted profile generation changes even if a token is replaced with the same bot ID.
+        saved[KEY] = longArrayOf(if (incoming) 1 else 0, sim.toLong(), plan.generation)
+        return true
+    }
+
+    fun take(incoming: Boolean, plan: ProfileState): Int? {
+        val value = saved.remove<LongArray>(KEY) ?: return null
+        if (value.size != 3 || (value[0] == 1L) != incoming ||
+            value[2] != plan.generation || !canEnable(incoming, plan)) return null
+        return value[1].toInt()
+    }
+
+    private fun canEnable(incoming: Boolean, plan: ProfileState) =
+        if (incoming) !plan.receive.enabled && plan.receive.binding != null
+        else plan.hasBinding && plan.mode == ListenMode.PAUSED
+
+    private companion object { const val KEY = "pending_sms_permission" }
+}
+
+class GatewayViewModel(application: Application, saved: SavedStateHandle) : AndroidViewModel(application) {
     private val app = application.gateway
+    private val permission = PendingPermission(saved)
     private val store = app.profiles
     private val currentOperation = MutableStateFlow(ScreenOperation())
     private val hardware = MutableStateFlow(DeviceState.read(app))
@@ -34,6 +58,7 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
     internal val profile get() = store.changes
     internal val status get() = app.status
     internal val forwarding get() = app.forwarding.status
+    internal val pulse get() = app.heartbeat.status
     internal val history get() = app.history.events
 
     init {
@@ -54,9 +79,17 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { hardware.value = withContext(Dispatchers.IO) { DeviceState.read(app) } }
     }
 
+    internal fun refreshQueue() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.forwarding.refresh() }.onFailure { app.history.add(R.string.rx_store_error) }
+        }
+    }
+
     internal fun reconnect() {
         app.recoverListener(force = true)
-        app.refreshInbox()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.forwarding.wake() }.onFailure { app.history.add(R.string.rx_store_error) }
+        }
         refreshDevice()
     }
 
@@ -87,20 +120,30 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
         store.forget(plan, incoming).also { if (it && !incoming) app.clearLastPoll() }
     }
 
-    internal fun enableSending(sim: Int) {
+    internal fun beginPermission(incoming: Boolean, sim: Int) = permission.begin(incoming, sim, store.current)
+
+    internal fun finishPermission(incoming: Boolean, granted: Boolean) {
+        refreshDevice()
+        val expected = store.current
+        val sim = permission.take(incoming, expected)
+        if (!granted) return showError(R.string.permission_denied)
+        if (sim == null) return showError(R.string.settings_changed)
+        if (incoming) enableReceiving(sim, expected) else enableSending(sim, expected)
+    }
+
+    internal fun enableSending(sim: Int, expected: ProfileState = store.current) {
         if (!app.canSendSms()) return showError(R.string.status_missing_sms)
         if (!app.smsCapable() || !DeviceState.read(app).canUse(sim, false)) {
             return showError(R.string.status_invalid_sim)
         }
-        modify { store.arm(it, sim) }
+        modify { it === expected && store.arm(expected, sim) }
     }
 
-    internal fun enableReceiving(sim: Int) {
+    internal fun enableReceiving(sim: Int, plan: ProfileState = store.current) {
         if (!app.granted(Manifest.permission.RECEIVE_SMS)) return showError(R.string.rx_permission)
         if (!app.smsCapable() || !DeviceState.read(app).canUse(sim, true)) {
             return showError(R.string.status_invalid_sim)
         }
-        val plan = store.current
         runOperation(R.string.binding_progress) {
             val profile = store.incomingTarget(plan) ?: return@runOperation changed()
             val target = BotApi(profile.token).verify(profile.owner, receivingOnly = true)
@@ -118,6 +161,38 @@ class GatewayViewModel(application: Application) : AndroidViewModel(application)
                 app.history.add(R.string.rx_stopped, false)
             }
         }
+    }
+
+    internal fun pauseForwarding(value: Boolean) = modify { plan ->
+        store.pauseForwarding(plan, value).also { if (it) app.forwarding.wake() }
+    }
+
+    internal fun queueAction(session: String, item: QueueEntry, discard: Boolean) = runOperation {
+        if (app.forwarding.act(session, item, discard)) null else changed()
+    }
+
+    internal fun sensitive(value: Boolean) = modify { store.sensitive(it, value) }
+
+    internal fun rules(incoming: Boolean, value: TrafficRules) = modify(R.string.rules_saved) {
+        store.rules(it, incoming, value)
+    }
+
+    internal suspend fun usage(incoming: Boolean, sim: Int): Usage? = withContext(Dispatchers.IO) {
+        runCatching {
+            if (incoming) return@runCatching app.forwarding.usage(sim)
+            val path = app.getDatabasePath(Journal.ALLOWANCE)
+            if (!path.exists()) return@runCatching Usage(0, 0)
+            android.database.sqlite.SQLiteDatabase.openDatabase(path.absolutePath, null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { db ->
+                DailyUsage(db).read(localDay(System.currentTimeMillis()), sim)
+            }
+        }.getOrNull()
+    }
+
+    internal fun language(value: ReplyLanguage) = modify { store.language(it, value) }
+    internal fun monitoring(status: Boolean, notices: Boolean) = modify { store.monitoring(it, status, notices) }
+    internal fun heartbeat(url: String?) = modify { plan ->
+        store.heartbeat(plan, url).also { if (it) app.heartbeat.reset() }
     }
 
     internal fun startCheck() = modify { store.startCheck(it) }

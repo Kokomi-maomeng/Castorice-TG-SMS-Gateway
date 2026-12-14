@@ -10,6 +10,8 @@ Kotlin 源码位于 [app/src/main/java/local/s20/smsdispatch](app/src/main/java/
 | 绑定、权限和模板 | `GatewayViewModel.kt`、`ProfileStore.kt`、`GatewayOptions.kt`、`TemplateEditor.kt` |
 | 收信、排队和 Telegram 转发 | `IncomingSmsReceiver.kt`、`Inbox.kt`、`BotApi.kt` |
 | 指令校验、发送和回执 | `SenderService.kt`、`SmsCommand.kt`、`SmsDispatch.kt`、`Journal.kt` |
+| 敏感短信、本机白名单、条数和预算 | `Protection.kt`、`ProtectionPanel.kt`、`QueuePanel.kt` |
+| Telegram 回执语言、状态与心跳 | `Monitoring.kt`、`MonitoringPanel.kt` 和两套 `protection.xml` |
 | 启停、恢复和运行记录 | `GatewayApp.kt`、`GatewayHistory.kt`、`HistoryPage.kt` |
 
 ## 验证修改
@@ -33,6 +35,8 @@ Kotlin 源码位于 [app/src/main/java/local/s20/smsdispatch](app/src/main/java/
 ```
 
 调试包使用 `.debug` 后缀，与正式版数据隔离。`-PlegacyInstall=true` 仅供维护者使用原型的证书验证旧部署迁移，常规开发及公开发行均使用默认应用 ID。
+
+v1.2 的本地测试包含合成短信、模拟 Android 进程重建、旧队列迁移、数据库并发与限额、回执语言以及窄屏大字体 Compose 界面。不要求连接设备。正式包必须保持 `RETAIN_ACTIVE_FORWARDING=false`。构建前后都要核对所选应用 ID、版本和签名，禁止将私有升级配置混入公开制品。
 
 ## 提交前
 

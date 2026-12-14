@@ -208,7 +208,7 @@ class GatewayV11Test {
         assertEquals("{SIM} {时间}", sms.render("{发件人} {正文}", "{时间}", "{SIM}"))
         val text = "/sms 13" + "0".repeat(9) + " example"
         val command = JSONObject().put("message", message(text, 1000))
-        assertNull(parseCommand(command, owner, 500, 1100))
+        assertTrue(parseCommand(command, owner, 500, 1100) is SmsCommand.InvalidFormat)
         assertTrue(parseCommand(command, owner, 500, 1100, true) is SmsCommand.Send)
         assertTrue(parseCommand(command, owner, 500, 2000, true, true) is SmsCommand.Expired)
         assertNull(parseCommand(command, owner + 1, 500, 1100, true))

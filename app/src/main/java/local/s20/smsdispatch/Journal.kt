@@ -8,24 +8,30 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.telephony.SmsManager
 import androidx.core.database.sqlite.transaction
 
-internal enum class AttemptState(val code: Int, val receipt: String) {
-    PENDING(0, "⏳ 已收到指令，正在等手机确认。请解锁网关手机，核对系统发信弹窗并选择允许。请勿重复发送。"),
-    SUBMITTED(1, "✅ 发送成功。手机已确认提交短信，对方是否收到仍需核实。"),
-    FAILED(2, "❌ 手机报告发送失败，未重发。请检查弹窗、短信权限、信号及余额，必要时联系运营商。"),
-    UNKNOWN(3, "⚠️ 已收到指令，手机尚未确认发送结果。可能在等待系统弹窗，或确认已超时。请检查网关手机和已发短信，勿重复发送。收到迟到结果会更新。"),
-    FORMAT_ERROR(4, "未发送。请从应用「发信」复制指令模板，填入大陆手机号和正文。"),
-    TOO_LONG(5, "未发送。套用模板后超过一条短信的长度，请缩短正文。"),
-    NO_SERVICE(6, "❌ 未发送。此卡没有移动网络服务。Wi-Fi 可连接 TG，但短信仍需要运营商服务，请检查信号和 SIM。"),
-    RADIO_OFF(7, "❌ 未发送。手机无线电已关闭或不可用，请关闭飞行模式并启用 SIM。"),
-    SIM_ERROR(8, "❌ 未发送。所选 SIM 不可用，请解锁、插好或启用该卡，再到「发信」重新选卡。"),
-    PERMISSION(9, "❌ 未发送。请在手机的应用权限中允许发短信，并检查系统的后台发信限制。"),
-    CANCELLED(10, "❌ 系统取消了发送，未重发。请检查是否拒绝了弹窗或未及时确认。"),
-    LIMITED(11, "❌ 手机限制了短信发送频率，未重发。请稍后检查系统提示与发送限制。"),
-    REJECTED(12, "❌ 网络拒绝发送，未重发。请检查余额、停机或短信业务限制，具体原因请向运营商确认。"),
-    BLOCKED(13, "❌ 系统限制了发信，未重发。请检查短信授权、固定拨号或设备管理策略。"),
-    EXPIRED(14, "未发送。指令已超过 10 分钟或手机时钟有误，请核对网络和自动校时。"),
-    SMS_CENTER(15, "❌ 短信中心地址异常，未重发。请联系运营商核对短信中心设置。"),
-    NETWORK(16, "❌ 移动网络发送失败，未重发。请检查信号、SIM 状态和运营商服务。");
+internal enum class AttemptState(val code: Int, @get:androidx.annotation.StringRes val label: Int) {
+    PENDING(0, R.string.reply_pending),
+    SUBMITTED(1, R.string.reply_submitted),
+    FAILED(2, R.string.reply_failed),
+    UNKNOWN(3, R.string.reply_unknown),
+    FORMAT_ERROR(4, R.string.reply_format_error),
+    TOO_LONG(5, R.string.reply_too_long),
+    NO_SERVICE(6, R.string.reply_no_service),
+    RADIO_OFF(7, R.string.reply_radio_off),
+    SIM_ERROR(8, R.string.reply_sim_error),
+    PERMISSION(9, R.string.reply_permission),
+    CANCELLED(10, R.string.reply_cancelled),
+    LIMITED(11, R.string.reply_limited),
+    REJECTED(12, R.string.reply_rejected),
+    BLOCKED(13, R.string.reply_blocked),
+    EXPIRED(14, R.string.reply_expired),
+    SMS_CENTER(15, R.string.reply_sms_center),
+    NETWORK(16, R.string.reply_network),
+    NOT_LISTED(17, R.string.reply_not_listed),
+    DAILY(18, R.string.reply_daily),
+    SIM_LIMIT(19, R.string.reply_sim_limit),
+    BUDGET(20, R.string.reply_budget),
+    STATUS(21, R.string.reply_status),
+    RECOVERED(22, R.string.reply_recovered);
 
     // Keep the original state column readable by v1.0 and store richer error details separately.
     val baseCode get() = if (code <= TOO_LONG.code) code else FAILED.code
@@ -55,9 +61,12 @@ internal enum class AttemptState(val code: Int, val receipt: String) {
     }
 }
 
-internal class Journal(context: Context, database: String) : SQLiteOpenHelper(context, database, null, 1) {
+internal class Journal(context: Context, database: String, private val allowancePath: String? = null) :
+    SQLiteOpenHelper(context, database, null, 1), java.io.Closeable {
     override fun onConfigure(db: SQLiteDatabase) {
         db.execSQL("PRAGMA synchronous=FULL")
+        // The daily budget is shared across all bot journals, including the inherited one.
+        if (allowancePath != null) db.execSQL("ATTACH DATABASE ? AS allowance", arrayOf(allowancePath))
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -69,6 +78,8 @@ internal class Journal(context: Context, database: String) : SQLiteOpenHelper(co
     }
 
     override fun onOpen(db: SQLiteDatabase) {
+        if (allowancePath != null) DailyUsage(db, true).create()
+        db.execSQL("CREATE INDEX IF NOT EXISTS age ON attempts(created)")
         db.execSQL("CREATE TABLE IF NOT EXISTS details (id INTEGER PRIMARY KEY, reason INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX IF NOT EXISTS pending_receipts ON attempts(owner,reported,id)")
     }
@@ -83,15 +94,44 @@ internal class Journal(context: Context, database: String) : SQLiteOpenHelper(co
         }
     }
 
-    fun record(owner: Long, message: Long, now: Long, state: AttemptState): Long = writableDatabase.transaction {
+    data class Recorded(val id: Long, val state: AttemptState)
+
+    fun record(owner: Long, message: Long, now: Long, state: AttemptState): Long =
+        reserve(owner, message, now, state, TrafficRules(), ANY_SIM).id
+
+    fun reserve(owner: Long, message: Long, now: Long, initial: AttemptState, rules: TrafficRules,
+                sim: Int): Recorded = writableDatabase.transaction {
+        check(initial != AttemptState.PENDING || allowancePath != null ||
+            (rules.daily == 0 && rules.perSim == 0 && rules.budgetFen == 0))
+        val usage = if (initial == AttemptState.PENDING && allowancePath != null) DailyUsage(this, true) else null
+        val day = localDay(now)
+        val state = when (usage?.let { rules.block(it.read(day, sim)) }) {
+            Limit.DAILY -> AttemptState.DAILY
+            Limit.SIM -> AttemptState.SIM_LIMIT
+            Limit.COST -> AttemptState.BUDGET
+            null -> initial
+        }
         val id = insertWithOnConflict("attempts", null, ContentValues().apply {
             put("owner", owner)
             put("message_id", message)
             put("created", now)
             put("state", state.baseCode)
         }, SQLiteDatabase.CONFLICT_IGNORE)
-        if (id > 0) detail(id, state)
-        id
+        if (id > 0) {
+            detail(id, state)
+            if (state == AttemptState.PENDING) usage?.add(day, sim)
+        }
+        Recorded(id, state)
+    }
+
+    fun usage(now: Long, sim: Int) = DailyUsage(readableDatabase, true).read(localDay(now), sim)
+
+    // Keep pending, unknown and unreported results for late callbacks and reliable receipt delivery.
+    fun prune(now: Long): Int = writableDatabase.transaction {
+        val args = arrayOf((now - 30L * 86_400_000).toString())
+        val eligible = "reported=1 AND state NOT IN (0,3) AND created<?"
+        delete("details", "id IN (SELECT id FROM attempts WHERE $eligible)", args)
+        delete("attempts", eligible, args)
     }
 
     fun result(id: Long, state: AttemptState): Boolean = writableDatabase.transaction {
@@ -134,6 +174,17 @@ internal class Journal(context: Context, database: String) : SQLiteOpenHelper(co
     data class Receipt(val id: Long, val messageId: Long, val state: AttemptState, val created: Long)
 
     companion object {
+        const val ALLOWANCE = "send_allowance.db"
+        fun forSending(context: Context, scope: Long) =
+            Journal(context, database(scope), context.getDatabasePath(ALLOWANCE).absolutePath)
+
+        fun pruneAll(context: Context, now: Long) {
+            val journalName = Regex("""sms_attempts(?:_[0-9]+)?\.db""")
+            for (name in context.databaseList().filter(journalName::matches)) {
+                Journal(context, name).use { it.prune(now) }
+            }
+        }
+
         fun database(scope: Long): String = if (scope == 0L) "sms_attempts.db" else "sms_attempts_$scope.db"
     }
 }

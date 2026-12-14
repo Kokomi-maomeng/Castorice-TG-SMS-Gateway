@@ -30,6 +30,7 @@ import androidx.work.WorkerParameters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -74,7 +75,9 @@ internal enum class StartTrigger { ACTIVITY, BOOT, UPGRADE, WATCHDOG, SYSTEM }
 class GatewayApp : Application() {
     internal val profiles by lazy { ProfileStore(this) }
     internal val history by lazy { GatewayHistory(this) }
-    internal val forwarding by lazy { Forwarding(this) }
+    private val forwarder = lazy { Forwarding(this) }
+    internal val forwarding by forwarder
+    internal val heartbeat by lazy { Heartbeat(this) }
     internal val receiptSignals = Channel<Unit>(Channel.CONFLATED)
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val metadata by lazy { getSharedPreferences("gateway_runtime", MODE_PRIVATE) }
@@ -93,6 +96,13 @@ class GatewayApp : Application() {
     private val recoveryRequests = MutableStateFlow(0L)
     internal val recoverySignals = recoveryRequests.asStateFlow()
 
+    // Emulated processes can be torn down in the same VM between runs.
+    override fun onTerminate() {
+        scope.cancel()
+        if (forwarder.isInitialized()) forwarding.close()
+        super.onTerminate()
+    }
+
     internal fun smsChanged(state: AttemptState) {
         if (state != AttemptState.PENDING) history.sms(state)
         receiptSignals.trySend(Unit)
@@ -101,6 +111,14 @@ class GatewayApp : Application() {
     internal fun refreshInbox() {
         scope.launch(Dispatchers.IO) {
             runCatching { forwarding.refresh(recover = true) }.onFailure { history.add(R.string.rx_store_error) }
+            // Include journals for previously bound bots. Do not change their IDs or pending receipts.
+            val now = System.currentTimeMillis()
+            if (now - metadata.getLong("journal_maintenance", 0) !in 0L until 86_400_000) {
+                runCatching {
+                    Journal.pruneAll(this@GatewayApp, now)
+                    metadata.edit { putLong("journal_maintenance", now) }
+                }.onFailure { history.add(R.string.status_local_error) }
+            }
         }
     }
 

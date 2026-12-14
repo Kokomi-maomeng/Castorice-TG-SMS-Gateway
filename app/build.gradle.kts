@@ -9,15 +9,19 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = if (providers.gradleProperty("legacyInstall").orNull == "true") {
+        val legacy = providers.gradleProperty("legacyInstall").orNull == "true"
+        applicationId = if (legacy) {
             "local.s20.smsdispatch"
         } else {
             "app.castorice.smsgateway"
         }
         minSdk = 23
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.1"
+        versionCode = 7
+        versionName = "1.2"
+        // Only a private upgrade of an already active receive session can retain its previous policy.
+        val keepExisting = legacy && providers.gradleProperty("retainActiveForwarding").orNull == "true"
+        buildConfigField("boolean", "RETAIN_ACTIVE_FORWARDING", keepExisting.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -31,6 +35,9 @@ android {
         buildConfig = true
         compose = true
     }
+
+    // Telegram replies can use a different language from the installed UI.
+    bundle.language.enableSplit = false
 
     testOptions.unitTests {
         isIncludeAndroidResources = true
@@ -69,6 +76,10 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16.1")
     testImplementation("androidx.work:work-testing:2.10.5")
+    testImplementation("androidx.test.ext:junit:1.3.0")
+    testImplementation("androidx.test:runner:1.7.0")
+    testImplementation(platform("androidx.compose:compose-bom:2025.10.01"))
+    testImplementation("androidx.compose.ui:ui-test-junit4")
 
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")

@@ -139,7 +139,6 @@
     <string name="phone_confirm">The phone may ask for approval</string>
     <string name="result_help">Watch the phone on first send. If Telegram reports a wait, unlock it and check for a prompt. Success confirms submission only. Check sent SMS before retrying any uncertain result.</string>
     <string name="confirm_target">%1$s · Private chat %2$s\n%3$s</string>
-    <string name="stop_warning">Stops receiving and clears pending forwards. Requests already submitted to Telegram cannot be recalled.</string>
     <string name="rx_consent">New SMS, including potentially sensitive information, will be sent to this Telegram chat using your template. Offline items are encrypted locally and expire after 24 hours. Bot chats are not end-to-end encrypted. Check for duplicate forwarding in Automate.</string>
     <string name="in_template">Forward template</string>
     <string name="out_template">Outgoing SMS template</string>

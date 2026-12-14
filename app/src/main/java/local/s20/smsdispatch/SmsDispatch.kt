@@ -45,14 +45,16 @@ internal class SimTransport(
 }
 
 internal fun dispatch(journal: Journal, transport: SmsTransport, owner: Long, command: SmsCommand, now: Long,
-                      template: String = Template.OUTGOING.initial): AttemptState? {
+                      template: String = Template.OUTGOING.initial, rules: TrafficRules = TrafficRules(),
+                      sim: Int = ANY_SIM): AttemptState? {
     val outgoing = (command as? SmsCommand.Send)?.let {
         SmsCommand.Send(it.messageId, it.recipient, Template.OUTGOING.render(template, it.body))
     }
-    val state = when (command) {
+    val initial = when (command) {
+        is SmsCommand.Status -> AttemptState.STATUS
         is SmsCommand.InvalidFormat -> AttemptState.FORMAT_ERROR
         is SmsCommand.Expired -> AttemptState.EXPIRED
-        is SmsCommand.Send -> try {
+        is SmsCommand.Send -> if (!rules.allows(command.recipient)) AttemptState.NOT_LISTED else try {
             transport.unavailable() ?: if (transport.isSinglePart(checkNotNull(outgoing).body)) {
                 AttemptState.PENDING
             } else AttemptState.TOO_LONG
@@ -63,7 +65,7 @@ internal fun dispatch(journal: Journal, transport: SmsTransport, owner: Long, co
         }
     }
     // The unique insert finishes before entering telephony. Every outcome consumes this message ID.
-    val id = journal.record(owner, command.messageId, now, state)
+    val (id, state) = journal.reserve(owner, command.messageId, now, initial, rules, sim)
     if (id < 0) return null
     if (state != AttemptState.PENDING || outgoing == null) return state
     val failure = try {

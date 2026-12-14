@@ -55,7 +55,7 @@ internal object LocalVerification {
         verify(parse(date = NOW - 601, armed = NOW - 700) == null)
         verify(parse(date = NOW - 600, armed = NOW - 700) is SmsCommand.Send)
         verify(parse(date = NOW + 31) == null)
-        verify(parse(text = "普通聊天") == null)
+        verify(parse(text = "普通聊天") is SmsCommand.InvalidFormat)
         verify(parse(text = "$sample\n其他文字") is SmsCommand.InvalidFormat)
         verify(parse(text = sample.replace("+86$number", "10086")) is SmsCommand.InvalidFormat)
         verify(parse(text = sample.replace("+86$number", "+1$number")) is SmsCommand.InvalidFormat)

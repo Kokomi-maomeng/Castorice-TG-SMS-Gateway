@@ -25,16 +25,11 @@ internal const val PROJECT_URL = "https://github.com/Kokomi-maomeng/Castorice-TG
 
 class MainActivity : ComponentActivity() {
     private val model by lazy { ViewModelProvider(this)[GatewayViewModel::class.java] }
-    private var requestedSim: Int? = null
-    private val sendPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        requestedSim?.let(model::enableSending)
-        requestedSim = null
-        model.refreshDevice()
+    private val sendPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        model.finishPermission(false, granted)
     }
-    private val receivePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-        requestedSim?.let(model::enableReceiving)
-        requestedSim = null
-        model.refreshDevice()
+    private val receivePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        model.finishPermission(true, granted)
     }
     private val optionalPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         model.refreshDevice()
@@ -74,8 +69,7 @@ class MainActivity : ComponentActivity() {
         val permission = if (incoming) Manifest.permission.RECEIVE_SMS else Manifest.permission.SEND_SMS
         if (granted(permission)) {
             if (incoming) model.enableReceiving(sim) else model.enableSending(sim)
-        } else {
-            requestedSim = sim
+        } else if (model.beginPermission(incoming, sim)) {
             (if (incoming) receivePermission else sendPermission).launch(permission)
         }
     }

@@ -5,6 +5,8 @@
 1. 在用于发布的提交上构建独立包，运行 `./gradlew :app:assembleRelease :app:lintRelease`，并在 Android 设备上完成仪器测试和应用内自检。发生设备或配置迁移时，记录覆盖安装、后台恢复和回退验证的结果。涉及实际短信的验证使用有授权的号码。
 2. 核对版本名称、递增的 Android 版本号和应用 ID `app.castorice.smsgateway`。使用独立发行证书签名，运行 `apksigner verify --verbose --print-certs`，比对维护记录中的发行证书指纹。保管签名密钥和口令时使用本机受保护存储。
 3. 计算签名 APK 的 SHA‑256。发布资产清单为独立签名 APK 和同名的 `.apk.sha256` 文件。更新说明记录版本变化、支持的 Android 版本和适用的平台限制。
+4. 标准包须核对 `RETAIN_ACTIVE_FORWARDING=false`，在相同提交上用 `--no-build-cache --rerun-tasks -Pkotlin.incremental=false :app:assembleRelease` 连续完整构建两次，比对未签名 APK。签名后逐项比对全部应用文件，确认包内修订号与准备发布的提交一致。
+5. 验证升级前先确认待转发数量和回退兼容性。新版队列格式与旧版不同，不能直接用低版本 APK 降级。先在隔离应用演练升级与回退，检查绑定、收发状态、权限、队列和去重规则。回退时避免让旧版绕过新隐私规则自动恢复。
 
 ## 发布前隐私检查
 

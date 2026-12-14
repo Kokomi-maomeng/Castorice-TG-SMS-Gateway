@@ -46,6 +46,8 @@ internal fun HomeContent(screen: Screen, status: ListenerStatus, rx: ForwardStat
     val receiving = plan.receive.enabled
     val sending = plan.mode == ListenMode.SEND
     val listening = plan.mode != ListenMode.PAUSED
+    val connected = remember(now) { screen.actions.connected() }
+    val interruption = if (sending) pollGapStart(plan.armedAt, status.lastSuccess, now) else null
     val unbound = !plan.hasBinding && !plan.receive.separate
     val issue = when {
         !device.sms && (sending || receiving) -> R.string.no_hardware
@@ -54,6 +56,8 @@ internal fun HomeContent(screen: Screen, status: ListenerStatus, rx: ForwardStat
         sending && !device.canUse(plan.subscriptionId, false) -> R.string.status_invalid_sim
         receiving && !device.canUse(plan.receive.sim, true) -> R.string.status_invalid_sim
         (listening || receiving) && device.restricted -> R.string.restricted
+        (listening || receiving) && !connected -> R.string.status_no_network
+        interruption != null -> R.string.poll_stale
         receiving && rx.error != null -> rx.error
         listening && !status.running -> status.message.text
         listening && status.stale(now) -> R.string.poll_stale
@@ -67,6 +71,7 @@ internal fun HomeContent(screen: Screen, status: ListenerStatus, rx: ForwardStat
         plan.mode == ListenMode.CHECK -> R.string.mode_check
         listening && status.message == GatewayMessage.CONNECTING -> R.string.connecting
         listening -> R.string.running
+        receiving && plan.receive.paused -> R.string.rx_held
         receiving -> R.string.receive_ready
         unbound -> R.string.welcome
         else -> R.string.standby
@@ -74,6 +79,7 @@ internal fun HomeContent(screen: Screen, status: ListenerStatus, rx: ForwardStat
     val detail = when {
         issue != null -> str(issue)
         listening -> str(status.message.text)
+        receiving && plan.receive.paused -> str(R.string.rx_paused_count, rx.queued)
         receiving -> str(R.string.rx_description)
         unbound -> str(R.string.start_intro)
         else -> str(R.string.choose_channel)
@@ -83,7 +89,11 @@ internal fun HomeContent(screen: Screen, status: ListenerStatus, rx: ForwardStat
         receiving && rx.lastForward > 0 -> str(R.string.last_forward, formatTime(rx.lastForward))
         else -> null
     }
-    StatusBanner(str(title), detail, last, issue != null, listening || receiving, status.lastSuccess)
+    val power = remember(now) { screen.actions.powerLabel() }
+    val info = listOfNotNull(last, if (listening || receiving) str(power) else null).joinToString(" · ")
+    StatusBanner(str(title), if (interruption == null) detail else
+        str(R.string.monitor_gap, (now - interruption) / 60_000) + "\n" + detail,
+        info.ifBlank { null }, issue != null, listening || receiving, status.lastSuccess)
     if (unbound) {
         Panel {
             Tile(Symbols.book, str(R.string.quick_start), str(R.string.start_steps), click = { screen.navigate(Page.HELP) })
@@ -95,11 +105,13 @@ internal fun HomeContent(screen: Screen, status: ListenerStatus, rx: ForwardStat
         val inText = when {
             !receiving -> str(R.string.in_off)
             !device.receive -> str(R.string.permission_denied)
+            plan.receive.paused -> str(R.string.rx_paused_count, rx.queued)
             rx.queued > 0 -> str(R.string.queue_size, rx.queued)
             plan.receive.sim == ANY_SIM -> str(R.string.all_sims)
             else -> device.simLabel(plan.receive.sim)
         }
         ChannelLink(screen, Page.INBOX, receiving, inText)
+        if (receiving && plan.receive.sensitive) Caption(str(R.string.sensitive_on))
         HorizontalDivider(Modifier.padding(start = 55.dp))
         val outText = when {
             plan.mode == ListenMode.CHECK -> str(R.string.check_description)

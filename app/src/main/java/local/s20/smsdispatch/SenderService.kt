@@ -197,10 +197,21 @@ class SenderService : Service() {
                         publish(plan, GatewayMessage.ONLINE, success = true)
                         if (queued) delay(10_000)
                     } else {
-                        val attempts = journal ?: Journal(applicationContext, Journal.database(profile.journalScope))
+                        val attempts = journal ?: Journal.forSending(applicationContext, profile.journalScope)
                             .also { journal = it }
                         val updates = request { bot.updates(offset) }
+                        val successAt = System.currentTimeMillis()
+                        val gap = pollGapStart(plan.armedAt, app.status.value.lastSuccess, successAt)
+                        if (gap != null && app.profiles.current === plan) {
+                            app.history.add(R.string.monitor_restored, false)
+                            if (plan.recoveryNotice) {
+                                // Telegram message IDs are positive. A negative key identifies this one interruption.
+                                attempts.record(profile.owner, -gap, successAt, AttemptState.RECOVERED)
+                                app.receiptSignals.trySend(Unit)
+                            }
+                        }
                         publish(plan, GatewayMessage.ONLINE, success = true)
+                        app.heartbeat.onPoll(plan, successAt)
                         if (updates.length() == 0) offset = 0
                         for (i in 0 until updates.length()) {
                             ensureActive()
@@ -209,10 +220,11 @@ class SenderService : Service() {
                             if (updateId <= 0 || updateId == Long.MAX_VALUE) throw JSONException("Invalid update ID")
                             val now = System.currentTimeMillis()
                             val command = parseCommand(update, profile.owner, plan.armedAt / 1000, now / 1000,
-                                quick = plan.quickCommand, reportExpired = true)
+                                quick = plan.quickCommand, reportExpired = true, status = plan.remoteStatus)
                             if (command != null) {
                                 app.profiles.ifCurrent(plan) {
-                                    dispatch(attempts, transport, profile.owner, command, now, plan.outgoing)
+                                    dispatch(attempts, transport, profile.owner, command, now, plan.outgoing,
+                                        plan.sendRules, plan.subscriptionId)
                                         ?.let(app::smsChanged)
                                 }
                             }
@@ -274,7 +286,13 @@ class SenderService : Service() {
 
     private suspend fun receipts(plan: ProfileState, profile: BotProfile, bot: BotApi) {
         Journal(applicationContext, Journal.database(profile.journalScope)).use { journal ->
+            var lastPrune = 0L
             while (currentCoroutineContext().isActive && app.profiles.current === plan) {
+                val now = System.currentTimeMillis()
+                if (now - lastPrune >= 86_400_000L) {
+                    journal.prune(now)
+                    lastPrune = now
+                }
                 if (journal.expirePending(System.currentTimeMillis() - 90_000) > 0) {
                     app.history.sms(AttemptState.UNKNOWN)
                 }
@@ -294,8 +312,12 @@ class SenderService : Service() {
                     reportReceiptProblem(plan, null)
                     return 0
                 }
-                val text = Template.RECEIPT.render(plan.receipt, receipt.state.receipt, at = receipt.created)
-                bot.receipt(profile.owner, receipt.messageId, text)
+                val text = app.replyText(plan, receipt, System.currentTimeMillis())
+                if (app.profiles.current !== plan) return 0
+                if (text != null) {
+                    if (receipt.state == AttemptState.RECOVERED) bot.forward(profile.owner, text)
+                    else bot.receipt(profile.owner, receipt.messageId, text)
+                }
                 journal.markReported(receipt)
                 Log.i("CastoriceGateway", "telegram_receipt=" + receipt.state.name)
                 reportReceiptProblem(plan, null)

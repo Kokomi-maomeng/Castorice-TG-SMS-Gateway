@@ -26,6 +26,7 @@ internal fun SettingsPage(screen: Screen) {
     val (model, plan, device) = screen
     BindingPanel(screen, incoming = false)
     Panel(str(R.string.appearance)) { ThemeSelector(screen) }
+    MonitoringPanel(screen)
     Panel(str(R.string.background)) {
         SwitchLine(str(R.string.recovery), plan.recovery, screen.ready, model::recovery)
         Caption(str(R.string.recovery_tip))
@@ -118,15 +119,18 @@ internal fun HelpPage(screen: Screen) {
     }
     Panel(str(R.string.guide_channel)) {
         Tile(Symbols.inbox, str(R.string.guide_receive), str(R.string.guide_receive_text))
+        Caption(str(R.string.privacy_guide))
         Caption(str(R.string.privacy_explanation))
         FilledTonalButton({ screen.navigate(Page.INBOX) }) { Text(str(R.string.to_inbox)) }
         HorizontalDivider()
         Tile(Symbols.send, str(R.string.guide_send), str(R.string.guide_send_text), accent = true)
         CommandSample(false)
+        Caption(str(R.string.reply_help))
         Caption(str(R.string.result_help))
         FilledTonalButton({ screen.navigate(Page.SEND) }) { Text(str(R.string.to_send)) }
     }
     Panel(str(R.string.guide_keep)) {
+        Tile(Symbols.pulse, str(R.string.monitor), str(R.string.monitor_help))
         Tile(Icons.Outlined.Notifications, str(R.string.background), str(R.string.guide_keep_text))
         HorizontalDivider()
         Tile(Icons.Outlined.Build, str(R.string.guide_problem), str(R.string.guide_problem_text))

@@ -18,7 +18,7 @@
 
 请优先使用 [最新正式版](https://github.com/Kokomi-maomeng/Castorice-TG-SMS-Gateway/releases/latest)。旧版本问题请注明版本号。维护者会核对当前正式版和开发分支，确认影响范围后安排修复。
 
-建议通过正式发布页获取 APK 和校验文件。核对文件摘要可发现下载损坏。核对发行者时请同时使用 Android SDK 的 `apksigner verify --verbose --print-certs` 检查签名。v1.0 与 v1.1 的发行证书 SHA‑256 相同。
+建议通过正式发布页获取 APK 和校验文件。核对文件摘要可发现下载损坏。核对发行者时请同时使用 Android SDK 的 `apksigner verify --verbose --print-certs` 检查签名。v1.0、v1.1 和 v1.2 的标准版使用同一发行证书，SHA‑256 如下。
 
 ```text
 e01ac9049a12ea58df747f2663b227ad6e2eb0597f4a98b88fdb53fcb7d91127

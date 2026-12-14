@@ -21,7 +21,7 @@ internal class GatewayHistory(private val context: Context) {
             val row = array.getJSONArray(i)
             val message = row.getString(1)
             val kind = EventKind.entries.find { it.name == row.optString(3) }
-                ?: if (AttemptState.entries.any { it.receipt == message }) EventKind.SEND else EventKind.SERVICE
+                ?: if (AttemptState.entries.any { context.getString(it.label) == message }) EventKind.SEND else EventKind.SERVICE
             GatewayEvent(row.getLong(0), message, row.getBoolean(2), kind)
         }
     }.getOrDefault(emptyList()))
@@ -32,8 +32,11 @@ internal class GatewayHistory(private val context: Context) {
         val kind = if (context.resources.getResourceEntryName(id).startsWith("rx_")) EventKind.RECEIVE else EventKind.SERVICE
         record(context.getString(id), issue, kind)
     }
-    fun sms(state: AttemptState) = record(state.receipt,
-        state != AttemptState.SUBMITTED && state != AttemptState.PENDING, EventKind.SEND)
+    fun sms(state: AttemptState) {
+        if (state == AttemptState.STATUS || state == AttemptState.RECOVERED) return
+        record(context.getString(state.label), state != AttemptState.SUBMITTED && state != AttemptState.PENDING,
+            EventKind.SEND)
+    }
 
     @Synchronized
     private fun record(message: String, issue: Boolean, kind: EventKind) {

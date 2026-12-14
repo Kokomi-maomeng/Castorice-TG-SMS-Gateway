@@ -80,7 +80,7 @@ internal fun ChannelPage(screen: Screen, incoming: Boolean) {
                 Caption(if (state.lastForward > 0) str(R.string.last_forward, formatTime(state.lastForward))
                     else str(R.string.waiting_sms))
                 state.error?.let { Caption(str(it), error = true) }
-                if (state.queued > 0) TextButton(model::reconnect) { Text(str(R.string.queue_size, state.queued)) }
+                QueueControls(screen, state)
             }
         }
         if (!incoming && !enabled && bound) {
@@ -89,6 +89,7 @@ internal fun ChannelPage(screen: Screen, incoming: Boolean) {
             }
         }
     }
+    ProtectionPanel(screen, incoming, selection)
     if (incoming) BindingPanel(screen, incoming = true)
     Panel(str(R.string.sim_selection)) {
         if (enabled) {
@@ -119,28 +120,30 @@ internal fun ChannelPage(screen: Screen, incoming: Boolean) {
     } else {
         Panel(str(R.string.command)) {
             Caption(str(R.string.command_note))
+            Caption(str(R.string.reply_help))
             CommandSample(false)
             SwitchLine(str(R.string.quick_command), plan.quickCommand, editable, model::quick)
             AnimatedVisibility(plan.quickCommand) { CommandSample(true) }
         }
         TemplatePanel(screen, Template.OUTGOING, plan.outgoing, editable)
+        Panel(str(R.string.reply_language)) {
+            ReplyLanguage.entries.forEach { language ->
+                Choice(str(language.label), plan.replyLanguage == language, screen.ready) { model.language(language) }
+            }
+        }
         TemplatePanel(screen, Template.RECEIPT, plan.receipt, screen.ready)
         Tile(Icons.Outlined.Phone, str(R.string.phone_confirm), str(R.string.result_help))
     }
-    if (confirm) {
+    if (confirm && incoming && enabled) {
+        StopInbox(screen) { confirm = false }
+    } else if (confirm) {
         val target = if (incoming) rx.binding else plan.binding
         val summary = str(R.string.confirm_target, target?.label.orEmpty(), target?.privateId.orEmpty(), label)
-        val action = when {
-            enabled -> R.string.stop_receive
-            incoming -> R.string.enable_receive
-            else -> R.string.enable_send
-        }
-        Confirm(str(action), when {
-            enabled -> str(R.string.stop_warning)
-            incoming -> summary + "\n\n" + str(R.string.rx_consent)
-            else -> summary + "\n\n" + str(R.string.enable_explanation)
-        }, { confirm = false }) {
-            if (enabled) model.stopReceiving() else screen.actions.enable(incoming, selection)
+        val action = if (incoming) R.string.enable_receive else R.string.enable_send
+        val note = if (incoming) str(if (rx.sensitive) R.string.sensitive_on else R.string.sensitive_off) +
+            "\n\n" + str(R.string.rx_consent) else str(R.string.enable_explanation)
+        Confirm(str(action), summary + "\n\n" + note, { confirm = false }) {
+            screen.actions.enable(incoming, selection)
         }
     }
 }

@@ -8,6 +8,7 @@ internal sealed interface SmsCommand {
     class Send(override val messageId: Long, val recipient: String, val body: String) : SmsCommand
     class InvalidFormat(override val messageId: Long) : SmsCommand
     class Expired(override val messageId: Long) : SmsCommand
+    class Status(override val messageId: Long) : SmsCommand
 }
 
 private val commandFormat = Regex(
@@ -28,15 +29,26 @@ internal fun JSONObject.isOwnerMessage(owner: Long): Boolean {
 }
 
 internal fun parseCommand(update: JSONObject, owner: Long, armedAfter: Long, now: Long,
-                          quick: Boolean = false, reportExpired: Boolean = false): SmsCommand? {
+                          quick: Boolean = false, reportExpired: Boolean = false,
+                          status: Boolean = false): SmsCommand? {
     val message = update.optJSONObject("message") ?: return null
     if (!message.isOwnerMessage(owner)) return null
 
     val messageId = message.integer("message_id")
     val date = message.integer("date")
-    val text = (message.opt("text") as? String)?.replace("\r\n", "\n") ?: return null
+    if (messageId <= 0 || date <= armedAfter) return null
+    val text = (message.opt("text") as? String)?.replace("\r\n", "\n")
+    if (text == null) {
+        val media = listOf("photo", "voice", "video", "document", "audio", "sticker", "animation",
+            "video_note", "location", "contact", "poll", "dice", "venue").any(message::has)
+        return if (media && date in now - 600..now + 30) SmsCommand.InvalidFormat(messageId) else null
+    }
     val short = quick && text.startsWith("/sms ")
-    if (messageId <= 0 || date <= armedAfter || (!short && !text.startsWith("【号码】"))) return null
+    if (!short && !text.startsWith("【号码】")) {
+        if (date !in now - 600..now + 30) return null
+        if (status && text.trim() == "/status") return SmsCommand.Status(messageId)
+        return SmsCommand.InvalidFormat(messageId)
+    }
     if (date !in now - 600..now + 30) return if (reportExpired) SmsCommand.Expired(messageId) else null
 
     if (text.length > 4096 || '\r' in text || '\u0000' in text) return SmsCommand.InvalidFormat(messageId)

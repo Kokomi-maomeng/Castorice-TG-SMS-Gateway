@@ -29,9 +29,10 @@ private val Template.title: Int get() = when (this) {
 }
 
 @Composable
-private fun Preview(type: Template, pattern: String) {
+private fun Preview(type: Template, pattern: String, language: ReplyLanguage) {
     val at = remember { System.currentTimeMillis() }
-    val sample = type.render(pattern, if (type == Template.RECEIPT) AttemptState.SUBMITTED.receipt
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val sample = type.render(pattern, if (type == Template.RECEIPT) language.context(context).getString(R.string.reply_submitted)
         else str(R.string.example_message), str(R.string.example_sender), "SIM 1", at, subscription = 1)
     Surface(Modifier.fillMaxWidth().animateContentSize(), shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow) {
@@ -50,7 +51,7 @@ internal fun TemplatePanel(screen: Screen, type: Template, stored: String, edita
                 Text(str(R.string.edit))
             }
         }
-        Preview(type, stored)
+        Preview(type, stored, screen.plan.replyLanguage)
         if (type == Template.OUTGOING && !editable) Caption(str(R.string.pause_before_edit))
     }
 }
@@ -127,7 +128,7 @@ internal fun TemplateEditor(screen: Screen, type: Template, close: () -> Unit) {
                         }, Modifier.testTag("detail_preset")) { Text(str(R.string.detailed)) }
                     }
                 }
-                if (valid) Panel(str(R.string.preview)) { Preview(type, value.text) }
+                if (valid) Panel(str(R.string.preview)) { Preview(type, value.text, screen.plan.replyLanguage) }
             }
         }
     }

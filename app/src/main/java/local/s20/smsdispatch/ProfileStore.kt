@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.security.KeyStore
@@ -27,6 +28,9 @@ internal data class ReceivePlan(
     val session: String,
     val sim: Int,
     val template: String,
+    val paused: Boolean = false,
+    val sensitive: Boolean = false,
+    val rules: TrafficRules = TrafficRules(),
 ) {
     val enabled get() = session.isNotEmpty() && binding != null
 }
@@ -46,6 +50,12 @@ internal data class ProfileState(
     val poweredPolling: Boolean,
     val theme: ThemeChoice,
     val quickCommand: Boolean,
+    val sendRules: TrafficRules = TrafficRules(),
+    val replyLanguage: ReplyLanguage = ReplyLanguage.SYSTEM,
+    val remoteStatus: Boolean = false,
+    val recoveryNotice: Boolean = false,
+    val heartbeat: Boolean = false,
+    val generation: Long = 0,
 ) {
     val mode: ListenMode
         get() = when {
@@ -62,9 +72,17 @@ internal data class ProfileState(
 
 internal class BotProfile(val token: String, val owner: Long, val journalScope: Long)
 
-internal class ProfileStore(context: Context) {
+internal class ProfileStore(context: Context, keepActive: Boolean = BuildConfig.RETAIN_ACTIVE_FORWARDING) {
     private val preferences = context.getSharedPreferences("sender_profile", Context.MODE_PRIVATE)
     private val lock = Any()
+    init {
+        // Decide once, before any new binding or session can be created.
+        if (!preferences.contains("in_sensitive")) {
+            val active = !preferences.getString("in_session", null).isNullOrBlank() &&
+                (binding("in_") ?: binding("")) != null
+            preferences.edit { putBoolean("in_sensitive", keepActive && active) }
+        }
+    }
     private val state = MutableStateFlow(readState(0))
     val changes = state.asStateFlow()
     val current: ProfileState get() = state.value
@@ -77,7 +95,7 @@ internal class ProfileStore(context: Context) {
 
     fun loadIncoming(session: String): BotProfile? = synchronized(lock) {
         val plan = current.receive
-        if (!plan.enabled || plan.session != session) return null
+        if (!plan.enabled || plan.paused || plan.session != session) return null
         readIncoming(plan)
     }
 
@@ -98,9 +116,10 @@ internal class ProfileStore(context: Context) {
         ifCurrent(expected) {
             check(expected.canEditBinding(incoming))
             require(validUserId(owner) && validUserId(botId) && botIdFromToken(token) == botId)
-            val envelope = sealToken(token)
+            val envelope = sealText(token)
             if (incoming) {
                 update {
+                    putBoolean("in_sensitive", false)
                     putString("in_sealed_token", envelope)
                     putLong("in_owner", owner)
                     putLong("in_bot_id", botId)
@@ -116,6 +135,8 @@ internal class ProfileStore(context: Context) {
                     null
                 }
             update {
+                if (!expected.receive.separate) putBoolean("in_sensitive", false)
+                resetMonitoring()
                 putString("sealed_token", envelope)
                 putLong("owner", owner)
                 putLong("bot_id", botId)
@@ -135,7 +156,9 @@ internal class ProfileStore(context: Context) {
         val inherited = if (!incoming && !preferences.contains("journal_scope")) expected.binding?.id else null
         update {
             listOf("sealed_token", "owner", "bot_id", "username").forEach { remove(prefix + it) }
+            if (incoming || !expected.receive.separate) putBoolean("in_sensitive", false)
             if (!incoming) {
+                resetMonitoring()
                 if (inherited != null) putLong("legacy_bot_id", inherited)
                 remove("armed_at")
                 remove("sim")
@@ -149,15 +172,78 @@ internal class ProfileStore(context: Context) {
         ifCurrent(expected) {
             require(sim == ANY_SIM || usableSim(sim))
             val target = expected.receive.binding
+            check(!enabled || !expected.receive.enabled)
             check(!enabled || target != null)
             if (verified != null) check(verified.id == target?.id && verified.owner == target.owner)
             update {
                 if (verified != null) putString(if (expected.receive.separate) "in_username" else "username",
                     verified.username)
                 putInt("in_sim", sim)
+                putBoolean("in_paused", false)
                 if (enabled) putString("in_session", UUID.randomUUID().toString()) else remove("in_session")
             }
         }
+
+    fun pauseForwarding(expected: ProfileState, value: Boolean) = ifCurrent(expected) {
+        check(expected.receive.enabled)
+        update { putBoolean("in_paused", value) }
+    }
+
+    fun sensitive(expected: ProfileState, value: Boolean) = ifCurrent(expected) {
+        check(!value || expected.receive.binding != null)
+        update { putBoolean("in_sensitive", value) }
+    }
+
+    fun rules(expected: ProfileState, incoming: Boolean, value: TrafficRules) = ifCurrent(expected) {
+        require(value.valid(incoming))
+        val prefix = if (incoming) "rx_" else "tx_"
+        val encrypted = if (value.numbers.isEmpty()) null else sealText(value.numbers.joinToString("\n"))
+        update {
+            putBoolean(prefix + "listed", value.listedOnly)
+            putString(prefix + "numbers", encrypted)
+            putInt(prefix + "daily", value.daily)
+            putInt(prefix + "per_sim", value.perSim)
+            putInt(prefix + "price", value.priceFen)
+            putInt(prefix + "budget", value.budgetFen)
+        }
+    }
+
+    private fun rules(prefix: String): TrafficRules {
+        val encrypted = preferences.getString(prefix + "numbers", null)
+        // An unreadable list stays enabled and empty, so an unlock failure cannot grant access.
+        val numbers = encrypted?.let { runCatching { readText(it).split('\n').toSet() }.getOrNull() }
+        return TrafficRules(preferences.getBoolean(prefix + "listed", false), numbers.orEmpty(),
+            preferences.getInt(prefix + "daily", 0), preferences.getInt(prefix + "per_sim", 0),
+            preferences.getInt(prefix + "price", 0), preferences.getInt(prefix + "budget", 0))
+    }
+
+    fun language(expected: ProfileState, language: ReplyLanguage) = ifCurrent(expected) {
+        update { putString("reply_language", language.name) }
+    }
+
+    private fun SharedPreferences.Editor.resetMonitoring() {
+        remove("remote_status")
+        remove("recover_notice")
+        remove("heartbeat")
+    }
+
+    fun monitoring(expected: ProfileState, status: Boolean, notices: Boolean) = ifCurrent(expected) {
+        check(expected.hasBinding)
+        update {
+            putBoolean("remote_status", status)
+            putBoolean("recover_notice", notices)
+        }
+    }
+
+    fun heartbeat(expected: ProfileState, url: String?) = ifCurrent(expected) {
+        require(url == null || (expected.hasBinding && Heartbeat.valid(url)))
+        update { putString("heartbeat", url?.let(::sealText)) }
+    }
+
+    fun heartbeatUrl(expected: ProfileState): String? = synchronized(lock) {
+        if (current !== expected || expected.mode != ListenMode.SEND) return null
+        preferences.getString("heartbeat", null)?.let(::readText)
+    }
 
     fun saveTemplate(expected: ProfileState, template: Template, value: String) = ifCurrent(expected) {
         require(template.valid(value))
@@ -254,18 +340,26 @@ internal class ProfileStore(context: Context) {
         binding = binding(""),
         receive = ReceivePlan(binding("in_") ?: binding(""), preferences.contains("in_sealed_token"),
             preferences.getString("in_session", "").orEmpty(), preferences.getInt("in_sim", ANY_SIM),
-            pattern(Template.INCOMING)),
+            pattern(Template.INCOMING), preferences.getBoolean("in_paused", false),
+            preferences.getBoolean("in_sensitive", false), rules("rx_")),
         outgoing = pattern(Template.OUTGOING),
         receipt = pattern(Template.RECEIPT),
         recovery = preferences.getBoolean("recovery", true),
         poweredPolling = preferences.getBoolean("powered_polling", true),
         theme = ThemeChoice.entries.find { it.name == preferences.getString("theme", null) } ?: ThemeChoice.SYSTEM,
         quickCommand = preferences.getBoolean("quick", false),
+        sendRules = rules("tx_"),
+        replyLanguage = ReplyLanguage.entries.find { it.name == preferences.getString("reply_language", "") }
+            ?: ReplyLanguage.SYSTEM,
+        remoteStatus = preferences.getBoolean("remote_status", false),
+        recoveryNotice = preferences.getBoolean("recover_notice", false),
+        heartbeat = preferences.contains("heartbeat"),
+        generation = preferences.getLong("generation", 0),
     )
 
     private fun update(action: SharedPreferences.Editor.() -> Unit) {
         val previous = state.value
-        if (!preferences.edit().apply(action).commit()) {
+        if (!preferences.edit().apply(action).putLong("generation", previous.generation + 1).commit()) {
             state.value = previous.copy(armedAt = 0, checkOnly = false, pauseReason = GatewayMessage.LOCAL_ERROR,
                 receive = previous.receive.copy(session = ""),
                 revision = previous.revision + 1)
@@ -274,21 +368,23 @@ internal class ProfileStore(context: Context) {
         state.value = readState(previous.revision + 1)
     }
 
-    private fun sealToken(token: String): String {
+    private fun sealText(token: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, gatewayKey(create = true))
-        return encode(cipher.iv) + "." + encode(cipher.doFinal(token.toByteArray(Charsets.US_ASCII)))
+        return encode(cipher.iv) + "." + encode(cipher.doFinal(token.toByteArray(Charsets.UTF_8)))
     }
 
     private fun readToken(name: String = "sealed_token"): String {
-        val parts = preferences.getString(name, "").orEmpty().split('.')
+        return readText(preferences.getString(name, "").orEmpty()).also { check(botIdFromToken(it) != null) }
+    }
+
+    private fun readText(value: String): String {
+        val parts = value.split('.')
         check(parts.size == 2)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         val iv = Base64.decode(parts[0], Base64.NO_WRAP)
         cipher.init(Cipher.DECRYPT_MODE, gatewayKey(create = false), GCMParameterSpec(128, iv))
-        val token = cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)).toString(Charsets.US_ASCII)
-        check(botIdFromToken(token) != null)
-        return token
+        return cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)).toString(Charsets.UTF_8)
     }
 
     private fun encode(value: ByteArray): String = Base64.encodeToString(value, Base64.NO_WRAP)
